@@ -1,0 +1,7 @@
+{
+  "name": "TelePlay Ethiopia",
+  "description": "The official EthioTelecom-inspired premier mobile gaming portal with tournaments, leaderboards, and TeleBirr rewards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
