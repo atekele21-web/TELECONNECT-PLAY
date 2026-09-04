@@ -1,16 +1,18 @@
 /**
- * Color Rush - Procedural Progressive Color Generator
+ * Color Rush - Progressive Reaction Color Generator
+ * Calibrated for a 10-round tournament reaction session.
  * 
- * Internal dynamic difficulty scaling (No Easy/Normal/Hard customer UI):
- * - Rounds 1-5: 4 high-contrast cards, 4.0s timer, distinct hues
- * - Rounds 6-12: 4 cards with closer tones, 3.2s timer, slight shade delta
- * - Rounds 13-20: 6 cards with refined Delta-E variance, 2.5s timer
- * - Rounds 21+: 6 cards with micro Delta-E chromatic variance, 1.8s timer
+ * Round-by-Round Progression:
+ * - Rounds 1-2: 4 large targets, distinct vibrant hues (45-80° hue delta), 3.5s timer
+ * - Rounds 3-4: 4 large targets, medium hue separation (30-50° delta), 3.0s timer
+ * - Rounds 5-6: 6 large targets, closer chromatic tones (20-35° delta), 2.5s timer
+ * - Rounds 7-8: 6 large targets, subtle tone variance (14-24° delta), 2.0s timer
+ * - Rounds 9-10: 6 large targets, refined micro-chromatic variance (8-16° delta), 1.6s timer
  */
 
 import { ColorItem } from './types';
 
-// Convert HSL (0-360, 0-100, 0-100) to Hex code
+// Convert HSL (0-360, 0-100, 0-100) to standard Hex string
 export function hslToHex(h: number, s: number, l: number): string {
   h = ((h % 360) + 360) % 360;
   s = Math.max(0, Math.min(100, s)) / 100;
@@ -43,30 +45,45 @@ export function hslToHex(h: number, s: number, l: number): string {
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
-// 8 Vivid Palette Anchors
+// 8 Vivid Palette Anchors for rich, high-fidelity target color themes
 const PALETTES = [
-  { name: 'Electric Crimson', hueRange: [345, 10] },
-  { name: 'Solar Tangerine', hueRange: [20, 45] },
-  { name: 'Golden Honey', hueRange: [48, 65] },
-  { name: 'Neon Emerald', hueRange: [120, 160] },
-  { name: 'Cyan Azure', hueRange: [175, 200] },
-  { name: 'Sapphire Blue', hueRange: [210, 240] },
-  { name: 'Royal Amethyst', hueRange: [265, 290] },
-  { name: 'Magenta Orchid', hueRange: [300, 335] },
+  { name: 'Crimson Red', hueRange: [345, 15] },
+  { name: 'Solar Orange', hueRange: [24, 45] },
+  { name: 'Amber Gold', hueRange: [48, 65] },
+  { name: 'Emerald Green', hueRange: [125, 155] },
+  { name: 'Cyan Aqua', hueRange: [175, 198] },
+  { name: 'Cobalt Blue', hueRange: [210, 238] },
+  { name: 'Royal Violet', hueRange: [265, 290] },
+  { name: 'Neon Magenta', hueRange: [305, 335] },
 ];
 
 /**
- * Returns round time limit in milliseconds scaled progressively by round
+ * Returns round time limit in milliseconds scaled progressively over 10 rounds
+ * START = already fast and challenging (~2.2s)
  */
 export function getProgressiveTimeLimit(round: number): number {
-  if (round <= 5) {
-    return Math.max(3500, 4200 - (round - 1) * 140);
-  } else if (round <= 12) {
-    return Math.max(2600, 3400 - (round - 5) * 110);
-  } else if (round <= 20) {
-    return Math.max(2000, 2600 - (round - 12) * 75);
-  } else {
-    return Math.max(1500, 2000 - (round - 20) * 40);
+  switch (round) {
+    case 1:
+      return 2200;
+    case 2:
+      return 2000;
+    case 3:
+      return 1800;
+    case 4:
+      return 1600;
+    case 5:
+      return 1500;
+    case 6:
+      return 1400;
+    case 7:
+      return 1300;
+    case 8:
+      return 1200;
+    case 9:
+      return 1100;
+    case 10:
+    default:
+      return 1000;
   }
 }
 
@@ -85,8 +102,8 @@ export function generateProgressiveChallenge(round: number): {
     ? (Math.random() > 0.5 ? Math.floor(Math.random() * (360 - minH) + minH) : Math.floor(Math.random() * maxH))
     : Math.floor(Math.random() * (maxH - minH) + minH);
 
-  const baseSat = Math.floor(Math.random() * 20 + 80); // 80% - 100% saturation
-  const baseLight = Math.floor(Math.random() * 18 + 42); // 42% - 60% lightness
+  const baseSat = Math.floor(Math.random() * 15 + 82); // 82% - 97% vivid saturation
+  const baseLight = Math.floor(Math.random() * 14 + 44); // 44% - 58% lightness
 
   const targetHex = hslToHex(baseHue, baseSat, baseLight);
   const target: ColorItem = {
@@ -97,34 +114,36 @@ export function generateProgressiveChallenge(round: number): {
     isCorrect: true,
   };
 
-  // 2. Determine option count and Delta-E separation
+  // 2. Determine option count and Delta-E separation based on round (1 to 10)
   let optionCount = 4;
-  let hueDeltaRange: [number, number] = [40, 75];
-  let lightDeltaRange: [number, number] = [18, 30];
+  let hueDeltaRange: [number, number] = [26, 38];
+  let lightDeltaRange: [number, number] = [14, 20];
 
-  if (round <= 5) {
-    // Stage 1: 4 cards, broad hue differences
+  if (round <= 2) {
+    // Rounds 1-2: 4 choices, demanding chromatic distinction
     optionCount = 4;
-    hueDeltaRange = [45, 80];
-    lightDeltaRange = [20, 32];
-  } else if (round <= 12) {
-    // Stage 2: 4 cards, medium hue differences
+    hueDeltaRange = [24, 34];
+    lightDeltaRange = [12, 18];
+  } else if (round <= 3) {
+    // Round 3: 4 choices, close hues
     optionCount = 4;
-    const tighten = (round - 5) * 1.5;
-    hueDeltaRange = [Math.max(22, 36 - tighten), Math.max(34, 52 - tighten)];
-    lightDeltaRange = [14, 24];
-  } else if (round <= 20) {
-    // Stage 3: 6 cards, subtle hue differences
+    hueDeltaRange = [18, 26];
+    lightDeltaRange = [10, 15];
+  } else if (round <= 5) {
+    // Rounds 4-5: 6 choices, close shades
     optionCount = 6;
-    const tighten = (round - 12) * 1.2;
-    hueDeltaRange = [Math.max(14, 24 - tighten), Math.max(20, 32 - tighten)];
-    lightDeltaRange = [8, 16];
+    hueDeltaRange = [13, 20];
+    lightDeltaRange = [7, 12];
+  } else if (round <= 7) {
+    // Rounds 6-7: 6 choices, subtle variance
+    optionCount = 6;
+    hueDeltaRange = [9, 14];
+    lightDeltaRange = [5, 9];
   } else {
-    // Stage 4: 6 cards, ultra-fine chromatic differences
+    // Rounds 8-10: 6 choices, refined micro-chromatic challenge
     optionCount = 6;
-    const tighten = Math.min((round - 20) * 0.8, 6);
-    hueDeltaRange = [Math.max(8, 14 - tighten), Math.max(12, 20 - tighten)];
-    lightDeltaRange = [5, 12];
+    hueDeltaRange = [5, 9];
+    lightDeltaRange = [3, 6];
   }
 
   // 3. Generate distractors
@@ -136,22 +155,22 @@ export function generateProgressiveChallenge(round: number): {
     let distractorSat = baseSat;
     let distractorLight = baseLight;
 
-    const signH = (i % 2 === 0 ? 1 : -1) * (Math.random() > 0.35 ? 1 : -1);
+    const signH = (i % 2 === 0 ? 1 : -1) * (Math.random() > 0.4 ? 1 : -1);
     const signL = (i % 2 === 1 ? 1 : -1);
 
     const hOffset = Math.floor(Math.random() * (hueDeltaRange[1] - hueDeltaRange[0]) + hueDeltaRange[0]) * signH;
     const lOffset = Math.floor(Math.random() * (lightDeltaRange[1] - lightDeltaRange[0]) + lightDeltaRange[0]) * signL;
 
-    const offsetKey = `${Math.sign(hOffset)}_${Math.round(Math.abs(hOffset) / 8)}_${Math.sign(lOffset)}`;
+    const offsetKey = `${Math.sign(hOffset)}_${Math.round(Math.abs(hOffset) / 6)}_${Math.sign(lOffset)}`;
     if (usedOffsets.has(offsetKey)) {
-      distractorHue = (baseHue + hOffset * 1.4 + (i + 1) * 16) % 360;
+      distractorHue = (baseHue + hOffset * 1.3 + (i + 1) * 14) % 360;
     } else {
       usedOffsets.add(offsetKey);
       distractorHue = (baseHue + hOffset) % 360;
     }
 
-    distractorLight = Math.max(24, Math.min(78, baseLight + lOffset));
-    distractorSat = Math.max(60, Math.min(100, baseSat + (Math.random() * 12 - 6)));
+    distractorLight = Math.max(26, Math.min(76, baseLight + lOffset));
+    distractorSat = Math.max(65, Math.min(100, baseSat + (Math.random() * 10 - 5)));
 
     const distHex = hslToHex(distractorHue, distractorSat, distractorLight);
 

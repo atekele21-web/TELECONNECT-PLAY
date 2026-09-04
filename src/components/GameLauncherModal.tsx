@@ -1,27 +1,26 @@
 /**
- * Fullscreen Game Launcher Modal
- * Bridges game session lifecycle: Launching -> Active Simulation -> Game Over Summary -> Leaderboard Submission
+ * TelePlay Ethiopia - Game Launcher & Session Bridge Modal
+ * Clean, professional EthioTelecom mobile gaming container.
+ * No Energy. No VIP. No advertising. No sponsor rewards.
  */
 
 import React, { useState } from 'react';
-import { GameDefinition, GameSessionResult, UserProfile } from '../types';
-import { InteractiveGameRunner } from '../games/interactiveSimulator';
+import { GameDefinition, UserProfile, GameSessionResult } from '../types';
 import { CandyBlastGame } from '../games/candyBlast/CandyBlastGame';
 import { ColorRushGame } from '../games/colorRush/ColorRushGame';
 import { WorldLegendsGame } from '../games/worldLegends/WorldLegendsGame';
 import { PopPianoGame } from '../games/popPiano/PopPianoGame';
 import { HillRiderGame } from '../games/hillRider/HillRiderGame';
-import { ArcheryStrikeGame } from '../games/archeryStrike/ArcheryStrikeGame';
+import { PopBalloonGame } from '../games/popBalloon/PopBalloonGame';
+import { InteractiveGameRunner } from '../games/interactiveSimulator';
 import { 
   X, 
-  Trophy, 
-  Coins, 
   RotateCcw, 
-  ArrowLeft, 
+  Trophy, 
+  Award, 
   Sparkles, 
-  Share2, 
-  Tv, 
-  Award
+  ArrowLeft, 
+  Coins 
 } from 'lucide-react';
 
 interface GameLauncherModalProps {
@@ -31,8 +30,8 @@ interface GameLauncherModalProps {
   onClose: () => void;
   onGameOver: (score: number, durationSeconds: number) => void;
   onPlayAgain: () => void;
-  onWatchAdForDouble: () => void;
-  isAudioEnabled: boolean;
+  onWatchAdForDouble?: () => void;
+  isAudioEnabled?: boolean;
 }
 
 export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
@@ -42,32 +41,31 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
   onClose,
   onGameOver,
   onPlayAgain,
-  onWatchAdForDouble,
-  isAudioEnabled,
+  isAudioEnabled = true,
 }) => {
-  const [isSharing, setIsSharing] = useState(false);
-
-  const handleShare = () => {
-    setIsSharing(true);
-    if (navigator.share) {
-      navigator
-        .share({
-          title: `Play ${game.title} on TelePlay Ethiopia!`,
-          text: `I scored ${lastResult?.score.toLocaleString()} on ${game.title}! Can you beat my high score on EthioTelecom TelePlay Hub?`,
-          url: window.location.href,
-        })
-        .catch(() => {});
-    }
-    setTimeout(() => setIsSharing(false), 2000);
-  };
+  // World Legends handles its own compact in-game HUD and standalone experience
+  if (game.id === 'world-legends') {
+    return (
+      <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex flex-col justify-center items-center p-2 sm:p-4 overflow-y-auto animate-in fade-in duration-200">
+        <WorldLegendsGame
+          game={game}
+          profile={profile}
+          onGameOver={onGameOver}
+          onExit={onClose}
+          isAudioEnabled={isAudioEnabled}
+        />
+      </div>
+    );
+  }
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/90 backdrop-blur-md flex flex-col justify-between overflow-y-auto animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex flex-col justify-between overflow-y-auto animate-in fade-in duration-200 font-['Plus_Jakarta_Sans',sans-serif]">
+      
       {/* Top Game Bar */}
-      <div className="flex items-center justify-between px-4 py-3 bg-[#0057A8] text-white border-b border-blue-800">
+      <div className="flex items-center justify-between px-4 py-3 bg-[#1688C9] text-white border-b border-blue-600">
         <button
           onClick={onClose}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>Exit</span>
@@ -75,17 +73,17 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
 
         <div className="flex flex-col items-center">
           <span className="text-sm font-black text-white leading-tight">{game.title}</span>
-          <span className="text-[10px] text-emerald-300 font-semibold">{game.titleAmharic}</span>
+          <span className="text-[10px] text-[#8BCB3D] font-bold tracking-wide">{game.titleAmharic}</span>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="px-2.5 py-1 rounded-lg bg-white/20 text-white text-xs font-mono font-bold flex items-center gap-1">
+          <div className="px-3 py-1 rounded-xl bg-white/15 text-white text-xs font-mono font-bold flex items-center gap-1.5">
             <Coins className="w-3.5 h-3.5 fill-current text-amber-300" />
-            <span>{profile.subscription?.isActive ? 'VIP Pass' : `${profile.energy} Coins`}</span>
+            <span>{profile.coins} Coins</span>
           </div>
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white"
+            className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -93,47 +91,58 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
       </div>
 
       {/* Main Game Stage / Session Container */}
-      <div className="flex-1 max-w-xl w-full mx-auto p-4 flex flex-col justify-center items-center">
-        {!lastResult ? (
-          /* ACTIVE PLAYING VIEW */
+      <div className="flex-1 max-w-xl w-full mx-auto p-3 sm:p-4 flex flex-col justify-center items-center">
+        {/* For Candy Blast, Color Rush, World Legends, Pop Piano, and Hill Climb 3D, let their in-game state manager render their rich HUD and final screen */}
+        {game.id === 'candy-blast' ? (
           <div className="w-full">
-            {game.id === 'candy-blast' ? (
-              <CandyBlastGame
-                game={game}
-                onGameOver={onGameOver}
-                onExit={onClose}
-                isAudioEnabled={isAudioEnabled}
-              />
-            ) : game.id === 'color-rush' ? (
-              <ColorRushGame
-                game={game}
-                onGameOver={onGameOver}
-                onExit={onClose}
-                isAudioEnabled={isAudioEnabled}
-              />
-            ) : game.id === 'world-legends' ? (
-              <WorldLegendsGame
-                game={game}
-                onGameOver={onGameOver}
-                onExit={onClose}
-                isAudioEnabled={isAudioEnabled}
-              />
-            ) : game.id === 'pop-piano' ? (
-              <PopPianoGame
-                game={game}
-                onGameOver={onGameOver}
-                onExit={onClose}
-                isAudioEnabled={isAudioEnabled}
-              />
-            ) : game.id === 'hill-rider' ? (
-              <HillRiderGame
-                game={game}
-                onGameOver={onGameOver}
-                onExit={onClose}
-                isAudioEnabled={isAudioEnabled}
-              />
-            ) : game.id === 'archery-strike' ? (
-              <ArcheryStrikeGame
+            <CandyBlastGame
+              game={game}
+              onGameOver={onGameOver}
+              onExit={onClose}
+              isAudioEnabled={isAudioEnabled}
+            />
+          </div>
+        ) : game.id === 'color-rush' ? (
+          <div className="w-full">
+            <ColorRushGame
+              game={game}
+              onGameOver={onGameOver}
+              onExit={onClose}
+              isAudioEnabled={isAudioEnabled}
+            />
+          </div>
+        ) : game.id === 'world-legends' ? (
+          <div className="w-full">
+            <WorldLegendsGame
+              game={game}
+              onGameOver={onGameOver}
+              onExit={onClose}
+              isAudioEnabled={isAudioEnabled}
+            />
+          </div>
+        ) : game.id === 'pop-piano' ? (
+          <div className="w-full">
+            <PopPianoGame
+              game={game}
+              onGameOver={onGameOver}
+              onExit={onClose}
+              isAudioEnabled={isAudioEnabled}
+            />
+          </div>
+        ) : game.id === 'hill-rider' ? (
+          <div className="w-full">
+            <HillRiderGame
+              game={game}
+              onGameOver={onGameOver}
+              onExit={onClose}
+              isAudioEnabled={isAudioEnabled}
+            />
+          </div>
+        ) : !lastResult ? (
+          /* ACTIVE PLAYING VIEW FOR OTHER GAMES */
+          <div className="w-full">
+            {game.id === 'archery-strike' || game.id === 'pop-balloon' ? (
+              <PopBalloonGame
                 game={game}
                 onGameOver={onGameOver}
                 onExit={onClose}
@@ -143,105 +152,77 @@ export const GameLauncherModal: React.FC<GameLauncherModalProps> = ({
               <InteractiveGameRunner
                 game={game}
                 onGameOver={onGameOver}
-                onRequestRevive={onWatchAdForDouble}
                 isAudioEnabled={isAudioEnabled}
               />
             )}
           </div>
         ) : (
-          /* GAME OVER / MATCH SUMMARY CARD */
-          <div className="w-full bg-white text-slate-900 rounded-2xl p-6 border border-slate-200 shadow-2xl text-center">
+          /* CLEAN RESULT SCREEN (No Ads, No VIP, No Energy) */
+          <div className="w-full max-w-md bg-[#05234A] text-white rounded-3xl p-6 border-2 border-[#0B3B70] shadow-2xl text-center animate-in zoom-in-95">
             {/* Header Badge */}
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold uppercase tracking-wider mb-4">
-              <Award className="w-4 h-4 text-emerald-600" />
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#78BE20]/20 border border-[#78BE20]/50 text-[#78BE20] text-xs font-black uppercase tracking-wider mb-3">
+              <Award className="w-4 h-4" />
               <span>Match Completed</span>
             </div>
 
             {lastResult.isNewHighScore && (
-              <div className="mb-3 px-4 py-1.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 font-black text-sm tracking-wide flex items-center justify-center gap-2">
-                <Sparkles className="w-4 h-4 text-amber-600" />
-                <span>NEW PERSONAL HIGH SCORE!</span>
+              <div className="mb-3 px-3 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/50 text-amber-300 font-black text-xs flex items-center justify-center gap-1.5 animate-pulse">
+                <Sparkles className="w-4 h-4 text-amber-400" />
+                <span>NEW PERSONAL BEST!</span>
               </div>
             )}
 
-            {/* Big Score Counter */}
-            <div className="text-4xl sm:text-5xl font-black text-[#0057A8] font-mono tracking-tight mb-1">
+            {/* Final Score Counter */}
+            <div className="text-4xl sm:text-5xl font-black text-white font-mono tracking-tight mb-1">
               {lastResult.score.toLocaleString()}
             </div>
-            <div className="text-xs text-slate-500 uppercase tracking-widest font-semibold mb-6">
-              Final Match Score
+            <div className="text-xs text-slate-300 uppercase tracking-widest font-semibold mb-6">
+              FINAL SCORE
             </div>
 
-            {/* Rewards Breakdown Grid */}
+            {/* Results Matrix */}
             <div className="grid grid-cols-2 gap-3 mb-6">
-              <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 flex items-center gap-3 text-left">
-                <div className="w-10 h-10 rounded-xl bg-amber-100 flex items-center justify-center text-amber-600">
-                  <Coins className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500 font-semibold uppercase">Earned Coins</div>
-                  <div className="text-base font-bold text-slate-900 font-mono">
-                    +{lastResult.coinsEarned}
-                  </div>
+              <div className="bg-slate-900/80 rounded-xl p-3 border border-slate-800 text-left">
+                <div className="text-[10px] text-slate-400 font-semibold uppercase">TOURNAMENT POINTS</div>
+                <div className="text-base font-bold text-[#78BE20] font-mono">
+                  +{lastResult.score} PTS
                 </div>
               </div>
 
-              <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 flex items-center gap-3 text-left">
-                <div className="w-10 h-10 rounded-xl bg-blue-100 flex items-center justify-center text-[#0057A8]">
-                  <Trophy className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="text-[10px] text-slate-500 font-semibold uppercase">Experience XP</div>
-                  <div className="text-base font-bold text-slate-900 font-mono">
-                    +{lastResult.xpEarned} XP
-                  </div>
+              <div className="bg-slate-900/80 rounded-xl p-3 border border-slate-800 text-left">
+                <div className="text-[10px] text-slate-400 font-semibold uppercase">MATCH REWARDS</div>
+                <div className="text-base font-bold text-amber-400 font-mono flex items-center gap-1">
+                  <Coins className="w-4 h-4 fill-current" />
+                  <span>+{lastResult.coinsEarned}</span>
                 </div>
               </div>
             </div>
 
-            {/* Action Buttons */}
+            {/* Action Buttons: PLAY AGAIN & EXIT */}
             <div className="flex flex-col gap-2.5">
               <button
                 onClick={onPlayAgain}
-                className="w-full py-3.5 rounded-xl bg-[#78BE20] hover:bg-[#68a81b] text-white font-black text-sm active:scale-95 transition-all shadow-sm flex items-center justify-center gap-2"
+                className="w-full py-3.5 rounded-xl bg-[#78BE20] hover:bg-[#68a81b] text-white font-black text-xs uppercase tracking-wider active:scale-95 transition-transform shadow-lg flex items-center justify-center gap-2 cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4 stroke-[2.5]" />
-                <span>PLAY AGAIN (10 Coins)</span>
+                <span>PLAY AGAIN</span>
               </button>
 
               <button
-                onClick={onWatchAdForDouble}
-                className="w-full py-3 rounded-xl bg-[#0057A8] hover:bg-[#00488c] text-white font-bold text-xs active:scale-95 transition-all flex items-center justify-center gap-2 shadow-sm"
+                onClick={onClose}
+                className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
               >
-                <Tv className="w-4 h-4" />
-                <span>Watch Ad for 2x Coins & +20 Free Coins</span>
+                EXIT
               </button>
-
-              <div className="flex gap-2">
-                <button
-                  onClick={handleShare}
-                  className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs border border-slate-200 flex items-center justify-center gap-1.5"
-                >
-                  <Share2 className="w-3.5 h-3.5 text-[#0057A8]" />
-                  <span>{isSharing ? 'Copied Link!' : 'Share Score'}</span>
-                </button>
-                <button
-                  onClick={onClose}
-                  className="flex-1 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs border border-slate-200"
-                >
-                  Back to Hub
-                </button>
-              </div>
             </div>
           </div>
         )}
       </div>
 
-      {/* Footer Info */}
-      <div className="px-4 py-2 bg-[#0057A8] text-center text-xs text-white/80 border-t border-blue-800">
-        EthioTelecom TelePlay • Official Match Engine
+      {/* Footer Branding */}
+      <div className="px-4 py-2 bg-[#1688C9] text-center text-xs text-white/90 border-t border-blue-600">
+        EthioTelecom TelePlus • Official Mobile Gaming Portal
       </div>
     </div>
   );
 };
-

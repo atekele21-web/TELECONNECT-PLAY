@@ -1,359 +1,318 @@
 /**
- * Phase 2 Clean Redesign — TelePlay Ethiopia Home Screen
+ * TelePlus Ethiopia - Official Customer Home Portal
  * 
- * Strict White (#FFFFFF) + EthioTelecom Blue (#0057A8) + Green (#78BE20) System
- * Information Hierarchy:
- * 1. Top Capsules: [ W  0 ]  [ M  0 ]  [ COIN ICON  0 ]
- * 2. Compact Score Summary Card (Replaces large tournament blocks)
- * 3. Featured Games (Exactly 6 games, compact, visual, artwork + title + coins + PLAY)
- * 4. SMS 977 Gaming Pass Plans (Airtime direct carrier billing)
- * 5. Quick Reward Badges (Streak & Free Ad)
+ * Strict Specification:
+ * - WHITE background
+ * - Top 3 Info Cards:
+ *   1. Weekly Points ("W" graphic)
+ *   2. Monthly Points ("M" graphic)
+ *   3. Available Coins (clean coin graphic)
+ *   (Not clickable, purely informational)
+ * - Existing Promotional Banner (TelePlus Grand Tournament / TeleBirr cash rewards)
+ * - WEEKLY TOURNAMENTS [See All] (One large horizontal card at a time, swipable)
+ * - MONTHLY TOURNAMENTS [See All] (One large horizontal card at a time, swipable)
+ * - NO Featured Games section
+ * - NO duplicate coin balance buttons, daily rewards, or language buttons
  */
 
 import React from 'react';
 import { GameDefinition, Tournament, UserProfile } from '../types';
-import { GameCard } from '../components/GameCard';
+import { DEMO_TOURNAMENTS } from '../services/demoData';
+import { OriginalGameArtwork } from '../components/OriginalGameArtwork';
 import { 
   Coins, 
   Trophy, 
-  Flame, 
-  Tv, 
-  Sparkles, 
+  Clock, 
+  Play, 
   ChevronRight, 
-  CheckCircle2, 
-  Smartphone,
-  Calendar,
-  Layers
+  Award
 } from 'lucide-react';
-import { SUBSCRIPTION_PLANS, getSmsUrl } from '../services/subscriptionService';
+import { formatCurrencyETB } from '../utils/formatters';
 
 interface HomePageProps {
-  games: GameDefinition[];
+  games?: GameDefinition[];
+  tournaments?: Tournament[];
   profile: UserProfile;
   onLaunchGame: (game: GameDefinition, tourneyId?: string) => void;
-  onOpenTournament: (tourney: Tournament) => void;
-  onOpenEnergyModal: () => void;
-  onOpenSubscriptionModal: () => void;
-  onOpenDailyRewardModal: () => void;
-  onWatchAd: () => void;
+  onOpenBuyCoins?: () => void;
   onNavigateToGames: () => void;
-  onNavigateToLeaderboard: () => void;
 }
 
 export const HomePage: React.FC<HomePageProps> = ({
-  games,
+  games = [],
+  tournaments = DEMO_TOURNAMENTS,
   profile,
   onLaunchGame,
-  onOpenEnergyModal,
-  onOpenSubscriptionModal,
-  onOpenDailyRewardModal,
-  onWatchAd,
   onNavigateToGames,
-  onNavigateToLeaderboard,
 }) => {
-  // Exactly 6 featured games
-  const featuredGames = games.slice(0, 6);
+  // Weekly & Monthly Score Calculations (Strictly 400 pts max per game)
+  const weeklyScore = 
+    Math.min(400, profile.highScores?.['candy-blast'] || 0) + 
+    Math.min(400, profile.highScores?.['color-rush'] || 0) + 
+    Math.min(400, profile.highScores?.['pop-piano'] || 0);
 
-  // Compute real user Weekly and Monthly scores
-  const weeklyScore = profile.highScores['penalty-shootout'] || profile.highScores['addis-runner'] || 0;
-  const monthlyScore = Object.values(profile.highScores).reduce<number>((a, b) => a + (Number(b) || 0), 0);
+  const monthlyScore = 
+    Math.min(400, profile.highScores?.['world-legends'] || 0) + 
+    Math.min(400, profile.highScores?.['hill-rider'] || 0) + 
+    Math.min(400, profile.highScores?.['archery-strike'] || 0);
+
+  const coinBalance = profile.coins ?? 25;
+
+  // Filter Tournaments into Weekly and Monthly
+  const allTournaments = tournaments && tournaments.length > 0 ? tournaments : DEMO_TOURNAMENTS;
+  const weeklyTournaments = allTournaments.filter((t) => t.cycle === 'weekly');
+  const monthlyTournaments = allTournaments.filter((t) => t.cycle === 'monthly');
 
   return (
-    <div className="space-y-4 sm:space-y-5 pb-24 max-w-5xl mx-auto px-3 sm:px-6 pt-3 bg-white text-slate-900">
-      
-      {/* ========================================================================= */}
-      {/* 1. TOP INFORMATION CAPSULES: [ W 0 ] [ M 0 ] [ COIN ICON 0 ] */}
-      {/* ========================================================================= */}
-      <section id="home-top-capsules" className="grid grid-cols-3 gap-2 sm:gap-3">
-        {/* Weekly Score Capsule */}
-        <div 
-          id="capsule-weekly-score"
-          onClick={onNavigateToLeaderboard}
-          className="flex items-center justify-between p-2.5 sm:p-3 rounded-2xl bg-white border border-slate-200 hover:border-[#0057A8] shadow-sm transition-all cursor-pointer group"
-          title="Weekly Competition Score"
+    <div className="min-h-screen bg-white text-[#17202A] pb-24 select-none">
+      <div className="max-w-md md:max-w-xl lg:max-w-3xl mx-auto px-3.5 pt-4 sm:pt-4.5 space-y-4">
+        
+        {/* =========================================================================
+            1. SCORE + COIN SUMMARY (THREE NON-CLICKABLE INFORMATION CARDS)
+           ========================================================================= */}
+        <section 
+          id="score-coin-summary" 
+          className="grid grid-cols-3 gap-2"
+          aria-label="Player Score and Coin Summary"
         >
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-[#0057A8] text-white font-black text-xs sm:text-sm flex items-center justify-center shadow-sm shrink-0">
+          {/* Weekly Points */}
+          <div 
+            id="summary-card-weekly"
+            className="flex items-center gap-2 p-2.5 rounded-2xl bg-white border border-slate-200 shadow-xs select-none"
+          >
+            <div className="w-8 h-8 rounded-xl bg-[#1688C9] text-white flex items-center justify-center font-black text-xs shadow-xs shrink-0 border border-white/20">
               W
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] text-slate-500 font-bold uppercase tracking-wider leading-none">Weekly</div>
-              <div className="text-sm sm:text-base font-black text-slate-900 font-mono leading-tight truncate mt-0.5">
+              <div className="text-[10px] font-bold text-[#6B7280] uppercase tracking-wider leading-none">
+                Weekly
+              </div>
+              <div className="text-xs sm:text-sm font-black text-[#17202A] font-mono leading-tight truncate mt-0.5">
                 {weeklyScore.toLocaleString()}
               </div>
             </div>
           </div>
-        </div>
 
-        {/* Monthly Score Capsule */}
-        <div 
-          id="capsule-monthly-score"
-          onClick={onNavigateToLeaderboard}
-          className="flex items-center justify-between p-2.5 sm:p-3 rounded-2xl bg-white border border-slate-200 hover:border-[#0057A8] shadow-sm transition-all cursor-pointer group"
-          title="Monthly Grand Championship Score"
-        >
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-[#0057A8] text-white font-black text-xs sm:text-sm flex items-center justify-center shadow-sm shrink-0">
+          {/* Monthly Points */}
+          <div 
+            id="summary-card-monthly"
+            className="flex items-center gap-2 p-2.5 rounded-2xl bg-white border border-slate-200 shadow-xs select-none"
+          >
+            <div className="w-8 h-8 rounded-xl bg-[#1688C9] text-white flex items-center justify-center font-black text-xs shadow-xs shrink-0 border border-white/20">
               M
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] text-slate-500 font-bold uppercase tracking-wider leading-none">Monthly</div>
-              <div className="text-sm sm:text-base font-black text-slate-900 font-mono leading-tight truncate mt-0.5">
+              <div className="text-[10px] font-bold text-[#6B7280] uppercase tracking-wider leading-none">
+                Monthly
+              </div>
+              <div className="text-xs sm:text-sm font-black text-[#17202A] font-mono leading-tight truncate mt-0.5">
                 {monthlyScore.toLocaleString()}
               </div>
             </div>
           </div>
-        </div>
 
-        {/* Coin Balance Capsule */}
-        <div 
-          id="capsule-coin-balance"
-          onClick={onOpenEnergyModal}
-          className="flex items-center justify-between p-2.5 sm:p-3 rounded-2xl bg-white border border-[#78BE20]/40 hover:border-[#78BE20] ring-1 ring-[#78BE20]/20 shadow-sm transition-all cursor-pointer group"
-          title="Coin Balance — Tap to Buy Coins"
-        >
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-[#78BE20] text-white flex items-center justify-center shadow-sm shrink-0">
-              <Coins className="w-4 h-4" />
+          {/* Available Coins */}
+          <div 
+            id="summary-card-coins"
+            className="flex items-center gap-2 p-2.5 rounded-2xl bg-white border border-[#8BCB3D]/50 shadow-xs select-none"
+          >
+            <div className="w-8 h-8 rounded-xl bg-[#8BCB3D] text-white flex items-center justify-center shadow-xs shrink-0 border border-white/30">
+              <Coins className="w-4 h-4 text-white fill-current" />
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] text-slate-500 font-bold uppercase tracking-wider leading-none">Coins</div>
-              <div className="text-sm sm:text-base font-black text-slate-900 font-mono leading-tight truncate mt-0.5">
-                {profile.coins.toLocaleString()}
+              <div className="text-[10px] font-bold text-[#6B7280] uppercase tracking-wider leading-none">
+                Coins
+              </div>
+              <div className="text-xs sm:text-sm font-black text-[#17202A] font-mono leading-tight truncate mt-0.5">
+                {coinBalance.toLocaleString()}
               </div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* ========================================================================= */}
-      {/* 2. CLEAN & COMPACT SCORE SUMMARY CARD */}
-      {/* ========================================================================= */}
-      <section 
-        id="home-score-summary-card"
-        className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 sm:p-4 shadow-sm"
-      >
-        <div className="flex items-center justify-between pb-2.5 mb-2.5 border-b border-slate-200">
-          <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-lg bg-[#0057A8] text-white flex items-center justify-center">
-              <Trophy className="w-3.5 h-3.5 text-[#78BE20]" />
-            </div>
-            <h2 className="text-xs sm:text-sm font-black text-slate-900 uppercase tracking-wider">
-              Competition Score Summary
-            </h2>
-          </div>
-
-          <button
-            id="score-summary-view-rankings-btn"
-            onClick={onNavigateToLeaderboard}
-            className="text-[11px] font-bold text-[#0057A8] hover:text-[#78BE20] flex items-center gap-1 transition-colors"
-          >
-            <span>View Leaderboard</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-          {/* Weekly Competition Stat */}
-          <div className="p-3 rounded-xl bg-white border border-slate-200 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-7 h-7 rounded-lg bg-blue-50 text-[#0057A8] font-bold flex items-center justify-center font-mono">
-                W
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-500 font-medium">Weekly Competition</div>
-                <div className="text-sm font-black text-slate-900 font-mono">
-                  {weeklyScore.toLocaleString()} PTS
-                </div>
-              </div>
+        {/* =========================================================================
+            2. EXISTING PROMOTIONAL BANNER
+           ========================================================================= */}
+        <section 
+          id="home-promo-banner"
+          className="relative w-full rounded-2xl overflow-hidden bg-[#1688C9] text-white shadow-sm"
+        >
+          <div className="relative aspect-[21/9] sm:aspect-[24/9] w-full overflow-hidden flex items-center justify-between p-4 bg-gradient-to-r from-[#1688C9] via-[#1277b0] to-[#0e6394]">
+            {/* Background Graphic Pattern */}
+            <div className="absolute inset-0 opacity-15 pointer-events-none">
+              <svg className="w-full h-full" viewBox="0 0 400 160" preserveAspectRatio="none">
+                <circle cx="340" cy="80" r="100" fill="#8BCB3D" />
+                <path d="M0 160 L180 0 L240 160 Z" fill="#ffffff" />
+              </svg>
             </div>
 
-            <div className="text-right">
-              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-blue-50 text-[#0057A8] uppercase">
-                Active
+            {/* Left Content */}
+            <div className="relative z-10 max-w-[68%] space-y-1">
+              <span className="inline-block px-2 py-0.5 rounded-md bg-[#8BCB3D] text-white text-[9px] font-black uppercase tracking-wider">
+                ETHIOTELECOM TOURNAMENT
               </span>
+              <h2 className="text-sm sm:text-lg font-black text-white leading-tight tracking-tight drop-shadow-sm">
+                Compete & Win Up to 50,000 ETB
+              </h2>
+              <p className="text-[10px] sm:text-xs text-blue-50 font-medium line-clamp-1">
+                Play weekly & monthly tournaments with TeleBirr cash rewards.
+              </p>
             </div>
-          </div>
 
-          {/* Monthly Grand Championship Stat */}
-          <div className="p-3 rounded-xl bg-white border border-slate-200 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-7 h-7 rounded-lg bg-emerald-50 text-[#78BE20] font-bold flex items-center justify-center font-mono">
-                M
-              </div>
-              <div>
-                <div className="text-[11px] text-slate-500 font-medium">Monthly Championship</div>
-                <div className="text-sm font-black text-slate-900 font-mono">
-                  {monthlyScore.toLocaleString()} PTS
-                </div>
+            {/* Right Graphic Emblem */}
+            <div className="relative z-10 flex flex-col items-center justify-center shrink-0">
+              <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-white/15 backdrop-blur-sm border border-white/20 flex items-center justify-center shadow-md">
+                <Trophy className="w-8 h-8 text-[#8BCB3D] drop-shadow" />
               </div>
             </div>
-
-            <div className="text-right">
-              <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-emerald-50 text-[#78BE20] uppercase">
-                50K Pool
-              </span>
-            </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      {/* ========================================================================= */}
-      {/* 3. FEATURED GAMES (EXACTLY 6 GAMES) */}
-      {/* ========================================================================= */}
-      <section id="featured-games-section" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-lg bg-[#0057A8] text-white flex items-center justify-center">
-              <Sparkles className="w-3.5 h-3.5 text-[#78BE20]" />
-            </div>
-            <div>
-              <h2 className="text-sm sm:text-base font-black text-slate-900 leading-tight">Featured Games</h2>
-            </div>
-          </div>
-
-          <button
-            id="featured-games-all-btn"
-            onClick={onNavigateToGames}
-            className="text-xs font-bold text-[#0057A8] hover:text-[#78BE20] flex items-center gap-1 transition-colors"
-          >
-            <span>All Games ({games.length})</span>
-            <ChevronRight className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* 6 Clean, Visually Rich Cards */}
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-3.5">
-          {featuredGames.map((game) => (
-            <GameCard
-              key={game.id}
-              game={game}
-              onPlay={(g) => onLaunchGame(g)}
-              userHighScore={profile.highScores[game.id]}
-            />
-          ))}
-        </div>
-      </section>
-
-      {/* ========================================================================= */}
-      {/* 4. SUBSCRIPTION / GAMING PASS PLANS (SMS 977) */}
-      {/* ========================================================================= */}
-      <section 
-        id="home-subscriptions-section"
-        className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 shadow-sm space-y-3"
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="w-6 h-6 rounded-lg bg-[#0057A8] text-white flex items-center justify-center">
-              <Smartphone className="w-3.5 h-3.5 text-[#78BE20]" />
-            </div>
-            <div>
-              <h3 className="text-sm sm:text-base font-black text-slate-900 leading-tight">
-                Gaming Pass Plans
-              </h3>
-              <p className="text-[11px] text-slate-500">Subscribe via SMS to 977 • Airtime Carrier Billing</p>
-            </div>
-          </div>
-
-          <button
-            id="home-open-sub-modal-btn"
-            onClick={onOpenSubscriptionModal}
-            className="text-xs font-bold text-[#0057A8] hover:text-[#78BE20] flex items-center gap-1"
-          >
-            <span>Details</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          {SUBSCRIPTION_PLANS.map((plan) => (
-            <div
-              key={plan.id}
-              id={`home-plan-card-${plan.id}`}
-              className={`p-3 rounded-xl border transition-all flex flex-col justify-between ${
-                plan.popular 
-                  ? 'bg-blue-50/40 border-[#0057A8] ring-1 ring-[#0057A8]/20' 
-                  : 'bg-slate-50 border-slate-200'
-              }`}
+        {/* =========================================================================
+            3. WEEKLY TOURNAMENTS (ONE LARGE HORIZONTAL CARD AT A TIME, SWIPABLE)
+           ========================================================================= */}
+        <section id="weekly-tournament-section" className="space-y-2">
+          <div className="flex items-center justify-between px-0.5">
+            <h3 className="text-xs sm:text-sm font-black text-[#17202A] uppercase tracking-wider flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-[#8BCB3D]" />
+              <span>WEEKLY TOURNAMENTS</span>
+            </h3>
+            <button
+              id="weekly-tournaments-see-all"
+              onClick={onNavigateToGames}
+              className="text-xs font-black text-[#1688C9] hover:text-[#8BCB3D] flex items-center gap-0.5 uppercase tracking-wider transition-colors cursor-pointer"
             >
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-black text-slate-900">{plan.name}</span>
-                  {plan.badge && (
-                    <span className="text-[9px] font-black uppercase px-1.5 py-0.2 rounded bg-[#78BE20] text-white">
-                      {plan.badge}
-                    </span>
-                  )}
-                </div>
-                <div className="text-base font-black text-slate-900 font-mono">
-                  {plan.priceETB} ETB <span className="text-[10px] text-slate-500 font-normal">/{plan.durationDays === 1 ? 'day' : plan.durationDays === 7 ? 'week' : 'month'}</span>
-                </div>
-                <div className="text-[11px] text-slate-600 mt-1 font-mono">
-                  Send <strong className="text-[#0057A8] font-black">{plan.smsBody}</strong> to <strong className="text-slate-900">{plan.smsShortcode}</strong>
-                </div>
-              </div>
+              <span>SEE ALL</span>
+              <ChevronRight className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
 
-              <div className="mt-3 pt-2 border-t border-slate-200/80 flex items-center gap-1.5">
-                <a
-                  href={getSmsUrl(plan.smsShortcode, plan.smsBody)}
-                  id={`home-sub-sms-btn-${plan.id}`}
-                  className="flex-1 py-1.5 rounded-lg bg-[#78BE20] hover:bg-[#68a81b] text-white font-black text-xs text-center uppercase tracking-wider active:scale-95 transition-all shadow-sm"
+          {/* Horizontally Swipable Single-Card Carousel */}
+          <div className="flex gap-3 overflow-x-auto snap-x snap-mandatory scrollbar-none pb-1">
+            {weeklyTournaments.map((tourney) => {
+              const matchedGame = games.find((g) => g.id === tourney.gameId) || games[0];
+              return (
+                <div
+                  key={tourney.id}
+                  id={`tournament-weekly-card-${tourney.id}`}
+                  className="snap-center shrink-0 w-full rounded-2xl bg-white border border-slate-200 hover:border-[#1688C9] shadow-sm p-4 flex flex-col sm:flex-row items-center justify-between gap-4 transition-all"
                 >
-                  SMS {plan.smsBody} to 977
-                </a>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
+                  {/* Left: Prominent Artwork + Info */}
+                  <div className="flex items-center gap-3.5 w-full sm:w-auto">
+                    <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden shrink-0 bg-slate-100 border border-slate-200 shadow-xs">
+                      <OriginalGameArtwork gameId={matchedGame.id} className="w-full h-full" />
+                    </div>
 
-      {/* ========================================================================= */}
-      {/* 5. QUICK REWARDS STRIP */}
-      {/* ========================================================================= */}
-      <section id="home-rewards-strip" className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        {/* Daily Streak Bonus */}
-        <button
-          id="home-streak-banner"
-          onClick={onOpenDailyRewardModal}
-          className="p-3 rounded-xl bg-slate-50 border border-slate-200 hover:border-[#0057A8] text-left transition-all flex items-center justify-between group active:scale-[0.99]"
-        >
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-blue-50 text-[#0057A8] flex items-center justify-center border border-blue-200 shrink-0">
-              <Flame className="w-4 h-4 fill-current text-[#78BE20]" />
-            </div>
-            <div>
-              <div className="text-xs font-black text-slate-900">Daily Login Reward</div>
-              <div className="text-[11px] text-slate-500">Day {profile.streak.current} Streak • Free daily coins</div>
-            </div>
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="px-2 py-0.5 rounded-md bg-[#1688C9] text-white text-[9px] font-black uppercase tracking-wider">
+                          WEEKLY
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 flex items-center gap-0.5">
+                          <Clock className="w-2.5 h-2.5 text-[#8BCB3D]" />
+                          <span>3d left</span>
+                        </span>
+                      </div>
+
+                      <h4 className="text-base font-black text-[#17202A] leading-tight truncate">
+                        {matchedGame.title}
+                      </h4>
+
+                      <div className="text-xs font-black text-[#1688C9] flex items-center gap-1">
+                        <Trophy className="w-3.5 h-3.5 text-[#8BCB3D] shrink-0" />
+                        <span>Pool: {formatCurrencyETB(tourney.prizePoolETB)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: PLAY NOW CTA */}
+                  <button
+                    id={`play-weekly-tourney-${tourney.id}`}
+                    onClick={() => onLaunchGame(matchedGame, tourney.id)}
+                    className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#8BCB3D] hover:bg-[#7cb736] active:scale-95 text-white font-black text-xs uppercase tracking-wider shadow-sm flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>PLAY NOW</span>
+                  </button>
+                </div>
+              );
+            })}
           </div>
-          <span className="text-[11px] font-bold text-[#0057A8] group-hover:text-[#78BE20]">
-            {profile.streak.hasClaimedToday ? 'Claimed' : 'Claim →'}
-          </span>
-        </button>
+        </section>
 
-        {/* Free Video Sponsor */}
-        <button
-          id="home-video-banner"
-          onClick={onWatchAd}
-          className="p-3 rounded-xl bg-slate-50 border border-slate-200 hover:border-[#78BE20] text-left transition-all flex items-center justify-between group active:scale-[0.99]"
-        >
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-emerald-50 text-[#78BE20] flex items-center justify-center border border-emerald-200 shrink-0">
-              <Tv className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="text-xs font-black text-slate-900">Watch Sponsor Spot</div>
-              <div className="text-[11px] text-slate-500">Earn +20 Free Coins instantly</div>
-            </div>
+        {/* =========================================================================
+            4. MONTHLY TOURNAMENTS (ONE LARGE HORIZONTAL CARD AT A TIME, SWIPABLE)
+           ========================================================================= */}
+        <section id="monthly-tournament-section" className="space-y-2">
+          <div className="flex items-center justify-between px-0.5">
+            <h3 className="text-xs sm:text-sm font-black text-[#17202A] uppercase tracking-wider flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-[#1688C9]" />
+              <span>MONTHLY TOURNAMENTS</span>
+            </h3>
+            <button
+              id="monthly-tournaments-see-all"
+              onClick={onNavigateToGames}
+              className="text-xs font-black text-[#1688C9] hover:text-[#8BCB3D] flex items-center gap-0.5 uppercase tracking-wider transition-colors cursor-pointer"
+            >
+              <span>SEE ALL</span>
+              <ChevronRight className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
           </div>
-          <span className="text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded">
-            +20 Coins
-          </span>
-        </button>
-      </section>
 
+          {/* Horizontally Swipable Single-Card Carousel */}
+          <div className="flex gap-3 overflow-x-auto snap-x snap-mandatory scrollbar-none pb-1">
+            {monthlyTournaments.map((tourney) => {
+              const matchedGame = games.find((g) => g.id === tourney.gameId) || games[0];
+              return (
+                <div
+                  key={tourney.id}
+                  id={`tournament-monthly-card-${tourney.id}`}
+                  className="snap-center shrink-0 w-full rounded-2xl bg-white border border-slate-200 hover:border-[#1688C9] shadow-sm p-4 flex flex-col sm:flex-row items-center justify-between gap-4 transition-all"
+                >
+                  {/* Left: Prominent Artwork + Info */}
+                  <div className="flex items-center gap-3.5 w-full sm:w-auto">
+                    <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl overflow-hidden shrink-0 bg-slate-100 border border-slate-200 shadow-xs">
+                      <OriginalGameArtwork gameId={matchedGame.id} className="w-full h-full" />
+                    </div>
+
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="px-2 py-0.5 rounded-md bg-[#1688C9] text-white text-[9px] font-black uppercase tracking-wider">
+                          MONTHLY
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold text-blue-800 bg-blue-50 border border-blue-200 flex items-center gap-0.5">
+                          <Clock className="w-2.5 h-2.5 text-[#1688C9]" />
+                          <span>8d left</span>
+                        </span>
+                      </div>
+
+                      <h4 className="text-base font-black text-[#17202A] leading-tight truncate">
+                        {matchedGame.title}
+                      </h4>
+
+                      <div className="text-xs font-black text-[#1688C9] flex items-center gap-1">
+                        <Award className="w-3.5 h-3.5 text-[#8BCB3D] shrink-0" />
+                        <span>Pool: {formatCurrencyETB(tourney.prizePoolETB)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: PLAY NOW CTA */}
+                  <button
+                    id={`play-monthly-tourney-${tourney.id}`}
+                    onClick={() => onLaunchGame(matchedGame, tourney.id)}
+                    className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#8BCB3D] hover:bg-[#7cb736] active:scale-95 text-white font-black text-xs uppercase tracking-wider shadow-sm flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>PLAY NOW</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+      </div>
     </div>
   );
 };
-
-

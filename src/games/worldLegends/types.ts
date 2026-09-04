@@ -1,30 +1,41 @@
 /**
- * World Legends - Types & Interfaces
+ * World Legends - Word-Connect Tournament Types
  */
 
-export type QuestionCategory = 
-  | 'Countries'
-  | 'Capital Cities'
-  | 'Flags'
-  | 'Landmarks'
-  | 'Geography'
-  | 'World Facts';
-
-export interface TriviaQuestion {
-  id: string;
-  category: QuestionCategory;
-  question: string;
-  options: [string, string, string, string]; // Exactly 4 choices
-  correctAnswerIndex: number; // 0, 1, 2, or 3
-  explanation: string;
+export interface TargetWord {
+  word: string;
+  points: number;
+  hint?: string;
+  isBonus?: boolean;
 }
 
-export interface RoundResult {
-  questionId: string;
-  category: QuestionCategory;
-  userAnswerIndex: number;
-  correctAnswerIndex: number;
-  isCorrect: boolean;
-  timeSpentSeconds: number;
-  pointsEarned: number;
+export interface LevelData {
+  levelNumber: number;
+  theme: string;
+  letters: string[]; // e.g. ['S', 'T', 'A', 'R']
+  targetWords: TargetWord[];
+  bonusWords?: string[]; // Extra dictionary words that can be swiped for bonus points
+}
+
+export interface WordRecord {
+  level: number;
+  word: string;
+  isSolved: boolean;
+  points: number;
+}
+
+export interface SessionResultData {
+  score: number; // Max 400
+  timeUsedSec: number;
+  levelReached: number;
+  wordsSolved: number;
+  wordsTotal: number;
+  records: WordRecord[];
+}
+
+export interface LetterPoint {
+  id: number;
+  letter: string;
+  x: number; // Percentage or px offset on wheel
+  y: number;
 }

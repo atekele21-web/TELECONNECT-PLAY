@@ -227,33 +227,33 @@ export const InteractiveGameRunner: React.FC<InteractiveGameRunnerProps> = ({
     newGrid[index] = candyTypes[Math.floor(Math.random() * candyTypes.length)];
     setCandyGrid(newGrid);
 
-    const pts = 300 * multiplier;
-    setScore((s) => s + pts);
-    setMultiplier((m) => Math.min(5, m + 1));
+    const pts = 25 * multiplier;
+    setScore((s) => Math.min(400, s + pts));
+    setMultiplier((m) => Math.min(4, m + 1));
     triggerFeedback(`Sugar Blast! +${pts} pts`);
 
-    if (score + pts >= 10000) {
-      setTimeout(() => endSession(score + pts + 1000), 800);
+    if (score + pts >= 380) {
+      setTimeout(() => endSession(Math.min(400, score + pts + 20)), 800);
     }
   };
 
   // Color Rush Tap
   const handleColorTap = (colorIdx: number) => {
     if (colorIdx === targetColorIndex) {
-      const pts = 400 * multiplier;
-      setScore((s) => s + pts);
-      setMultiplier((m) => Math.min(6, m + 1));
+      const pts = 30 * multiplier;
+      setScore((s) => Math.min(400, s + pts));
+      setMultiplier((m) => Math.min(4, m + 1));
       setRushTimer(100);
       setTargetColorIndex(Math.floor(Math.random() * 4));
       triggerFeedback(`PERFECT MATCH! +${pts}`);
-      if (score + pts >= 8000) {
-        setTimeout(() => endSession(score + pts), 600);
+      if (score + pts >= 360) {
+        setTimeout(() => endSession(Math.min(400, score + pts + 30)), 600);
       }
     } else {
       setMultiplier(1);
       setLives((l) => {
         const next = l - 1;
-        if (next <= 0) endSession(score);
+        if (next <= 0) endSession(Math.min(400, score));
         return next;
       });
       triggerFeedback('Wrong Color! Streak Reset');
@@ -265,15 +265,15 @@ export const InteractiveGameRunner: React.FC<InteractiveGameRunnerProps> = ({
     setSelectedLegendOption(optIndex);
     const q = worldLegendsQuestions[legendIndex];
     if (optIndex === q.correct) {
-      const pts = 500 * multiplier;
-      setScore((s) => s + pts);
-      setMultiplier((m) => Math.min(5, m + 1));
+      const pts = 60 * multiplier;
+      setScore((s) => Math.min(400, s + pts));
+      setMultiplier((m) => Math.min(3, m + 1));
       triggerFeedback(`CORRECT LORE! +${pts}`);
     } else {
       setMultiplier(1);
       setLives((l) => {
         const next = l - 1;
-        if (next <= 0) endSession(score);
+        if (next <= 0) endSession(Math.min(400, score));
         return next;
       });
       triggerFeedback('Incorrect Myth!');
@@ -284,24 +284,24 @@ export const InteractiveGameRunner: React.FC<InteractiveGameRunnerProps> = ({
       if (legendIndex + 1 < worldLegendsQuestions.length) {
         setLegendIndex((i) => i + 1);
       } else {
-        endSession(score + 1500);
+        endSession(Math.min(400, score + 80));
       }
     }, 1000);
   };
 
   // Pop Piano Key Tap
   const handlePianoLaneTap = (lane: number) => {
-    // Check if there is a note near baseline (> 65%)
+    // Check if there is a note near baseline (> 60%)
     const hitNote = pianoActiveNotes.find((n) => n.lane === lane && n.y >= 60);
     if (hitNote) {
       setPianoActiveNotes((prev) => prev.filter((n) => n.id !== hitNote.id));
-      const pts = 350 * multiplier;
-      setScore((s) => s + pts);
+      const pts = 25 * multiplier;
+      setScore((s) => Math.min(400, s + pts));
       setPianoStreak((st) => st + 1);
-      setMultiplier((m) => Math.min(5, m + 1));
+      setMultiplier((m) => Math.min(4, m + 1));
       triggerFeedback(`PERFECT RHYTHM! +${pts}`);
-      if (score + pts >= 12000) {
-        setTimeout(() => endSession(score + pts), 600);
+      if (score + pts >= 370) {
+        setTimeout(() => endSession(Math.min(400, score + pts + 30)), 600);
       }
     } else {
       setPianoStreak(0);
@@ -318,28 +318,29 @@ export const InteractiveGameRunner: React.FC<InteractiveGameRunnerProps> = ({
     let desc = '';
 
     if (hitAccuracy === 0) {
-      pts = 1000 * multiplier;
+      pts = 75;
       desc = 'BULLSEYE 10X! 🎯';
-      setMultiplier((m) => Math.min(5, m + 1));
+      setMultiplier((m) => Math.min(3, m + 1));
     } else if (hitAccuracy === 1) {
-      pts = 750 * multiplier;
+      pts = 55;
       desc = 'GOLD RING 9! ✨';
     } else if (hitAccuracy === 2) {
-      pts = 500 * multiplier;
+      pts = 40;
       desc = 'RED RING 8! 🏹';
     } else {
-      pts = 250;
+      pts = 20;
       desc = 'OUTER RING 6';
     }
 
-    setScore((s) => s + pts);
+    const calculatedScore = Math.min(400, score + pts);
+    setScore(calculatedScore);
     triggerFeedback(`${desc} +${pts} pts`);
     setWindDrift((Math.random() * 6 - 3));
 
     setArcheryRound((r) => {
       const next = r + 1;
       if (next > 5) {
-        setTimeout(() => endSession(score + pts + 1000), 800);
+        setTimeout(() => endSession(calculatedScore), 800);
       }
       return next;
     });

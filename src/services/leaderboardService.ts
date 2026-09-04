@@ -69,7 +69,8 @@ export const LeaderboardService = {
   /**
    * Fetch leaderboard rankings
    */
-  getLeaderboard(period: LeaderboardPeriod, gameFilter: string, profile: UserProfile) {
-    return CompetitiveService.getLeaderboard(period, gameFilter, profile);
+  getLeaderboard(period: LeaderboardPeriod, _gameFilter: string, profile: UserProfile) {
+    const validPeriod = period === 'monthly' ? 'monthly' : 'weekly';
+    return CompetitiveService.getLeaderboard(validPeriod, profile);
   },
 };

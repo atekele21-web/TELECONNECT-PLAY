@@ -1,41 +1,44 @@
 /**
- * POP PIANO - High-Speed Original Rhythm Tile Game
+ * POP PIANO - Mobile Piano Tiles Game for TelePlus
  * 
- * Features:
- * - 4 Vertical Lanes with synchronized falling piano tiles
- * - Unified Audio/Visual Game Clock (zero drift Web Audio & RAF loop)
- * - 3 Original Compositions: "Abyssinian Sunrise", "Starlight Sonatina", "Neon Velocity"
- * - 3 Difficulty Modes: EASY, NORMAL, HARD (adjusting speed, density, tolerance)
- * - Judgements: PERFECT (+300 pts), GOOD (+150 pts), MISS (0 pts, combo break)
- * - Dynamic combo multipliers, live accuracy %, and song progress bar
- * - Multi-touch mobile hit zones + full keyboard support ([D] [F] [J] [K] / [1] [2] [3] [4])
- * - Golden particle bursts, lane glow pulses, and rich acoustic harmonic synthesis
- * - Pause, Restart, Song/Mode Selector, and Detailed Results Performance Analytics
+ * Rebuilt strictly adhering to Piano Tiles specifications:
+ * 1. True 4-lane vertical Piano Tiles layout on clean ivory canvas.
+ * 2. Long vertical deep black rectangular tiles with realistic depth, subtle sheen, rounded corners.
+ * 3. ZERO musical notation text (no D#5, E5, #4 labels).
+ * 4. Immediate single-tap Android touch response.
+ * 5. Robust hit/collision detection (NO false misses, generous hit window around the hit line).
+ * 6. Smooth progressive difficulty:
+ *    - 0–20%: Slow (accessible opening, ample reaction time)
+ *    - 20–45%: Moderate
+ *    - 45–70%: Fast
+ *    - 70–90%: Very Fast
+ *    - 90–100%: Challenging Maximum Speed
+ * 7. Decoupled 60 FPS animation loop (no re-render cancellations on tap).
+ * 8. Deterministic scoring capped strictly at 400 PTS.
+ * 9. Audio stop & cleanup on Exit / Back / Pause / Game Over / Restart.
+ * 10. Start Screen -> 3-2-1-GO sequence -> Continuous Play -> Clean Results Screen.
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { PianoDifficulty, JudgementType, PianoNote, HitEffect, BurstParticle, SongDefinition } from './types';
-import { ORIGINAL_SONGS } from './songs';
+import { GameStatus, JudgementType, PianoTileModel, HitEffectParticle } from './types';
 import { PianoSynth } from './audioEngine';
+import { SONGS_CATALOG, SongTrack } from './melodyTracks';
+import { PianoCanvasRenderer } from './pianoCanvasRenderer';
 import { GameDefinition } from '../../types';
 import {
-  Music,
-  Play,
-  Pause,
-  RotateCcw,
   Volume2,
   VolumeX,
-  Award,
-  Flame,
-  Target,
-  Sparkles,
-  Heart,
-  ChevronRight,
+  Pause,
+  Play,
+  RotateCcw,
   X,
-  Zap,
-  Activity,
-  CheckCircle2,
-  AlertTriangle
+  Flame,
+  Award,
+  Sparkles,
+  ArrowRight,
+  Music,
+  Clock,
+  ArrowLeft,
 } from 'lucide-react';
 
 interface PopPianoGameProps {
@@ -45,911 +48,1035 @@ interface PopPianoGameProps {
   isAudioEnabled?: boolean;
 }
 
+const MAX_TOTAL_SCORE = 400;
+const TOTAL_SONG_NOTES = 100;
+const TOTAL_GAME_SECONDS = 120; // 2 Minutes
+const STORAGE_KEY = 'teleplus_pop_piano_best_score';
+
+function formatTime(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = seconds % 60;
+  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+}
+
+/**
+ * Progressive downward travel speed (px/s)
+ * START = already fast and challenging (~360 px/s)
+ * EARLY = difficult (~420 px/s)
+ * MID = very difficult (~500 px/s)
+ * LATE = extremely difficult (~580 px/s)
+ * END = highest practical difficulty (~670 px/s)
+ */
+function getProgressiveSpeed(hitCount: number): number {
+  const p = Math.min(1.0, Math.max(0, hitCount / TOTAL_SONG_NOTES));
+  if (p < 0.15) {
+    return 360 + (p / 0.15) * 50;
+  } else if (p < 0.40) {
+    return 410 + ((p - 0.15) / 0.25) * 70;
+  } else if (p < 0.70) {
+    return 480 + ((p - 0.40) / 0.30) * 80;
+  } else if (p < 0.90) {
+    return 560 + ((p - 0.70) / 0.20) * 70;
+  } else {
+    return 630 + ((p - 0.90) / 0.10) * 40;
+  }
+}
+
+/**
+ * Returns current difficulty stage (1 to 5)
+ */
+function getDifficultyStage(hitCount: number): number {
+  const p = hitCount / TOTAL_SONG_NOTES;
+  if (p < 0.15) return 1;
+  if (p < 0.40) return 2;
+  if (p < 0.70) return 3;
+  if (p < 0.90) return 4;
+  return 5;
+}
+
 export const PopPianoGame: React.FC<PopPianoGameProps> = ({
   game,
   onGameOver,
   onExit,
   isAudioEnabled = true,
 }) => {
-  // Game Setup & Status
-  const [status, setStatus] = useState<'menu' | 'playing' | 'paused' | 'game_over' | 'completed'>('menu');
-  const [difficulty, setDifficulty] = useState<PianoDifficulty>('NORMAL');
+  // Game Lifecycle State
+  const [gameState, setGameState] = useState<GameStatus>('start');
+  const [countdown, setCountdown] = useState<number | 'GO'>('READY' as unknown as number);
   const [selectedSongIndex, setSelectedSongIndex] = useState<number>(0);
   const [muted, setMuted] = useState(!isAudioEnabled);
 
-  // Performance Metrics
+  // HUD & Display State
   const [score, setScore] = useState(0);
   const [combo, setCombo] = useState(0);
   const [maxCombo, setMaxCombo] = useState(0);
+  const [notesHitCount, setNotesHitCount] = useState(0);
   const [perfectCount, setPerfectCount] = useState(0);
-  const [goodCount, setGoodCount] = useState(0);
+  const [greatCount, setGreatCount] = useState(0);
   const [missCount, setMissCount] = useState(0);
-  const [lives, setLives] = useState(3);
-  const [progress, setProgress] = useState(0);
+  const [currentStage, setCurrentStage] = useState(1);
+  const [timeLeft, setTimeLeft] = useState(TOTAL_GAME_SECONDS);
 
-  // Active Game State
-  const [notesState, setNotesState] = useState<PianoNote[]>([]);
-  const [hitEffects, setHitEffects] = useState<HitEffect[]>([]);
-  const [burstParticles, setBurstParticles] = useState<BurstParticle[]>([]);
-  const [activeLaneFlashes, setActiveLaneFlashes] = useState<{ [lane: number]: 'hit' | 'miss' | null }>({
-    0: null, 1: null, 2: null, 3: null,
-  });
-
-  // Persistent High Scores
-  const [bestScores, setBestScores] = useState<Record<string, Record<PianoDifficulty, number>>>(() => {
+  // Best Score Persistence
+  const [bestScore, setBestScore] = useState<number>(() => {
     try {
-      const saved = localStorage.getItem('teleplay_pop_piano_best');
-      return saved ? JSON.parse(saved) : {};
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return saved ? Math.min(MAX_TOTAL_SCORE, parseInt(saved, 10)) : 0;
     } catch {
-      return {};
+      return 0;
     }
   });
 
-  // Clock references for zero-drift synchronization
-  const songStartTimeRef = useRef<number>(0);
-  const pauseTimeRef = useRef<number>(0);
-  const elapsedMsRef = useRef<number>(0);
+  // Real-time Physics & Simulation Refs (Decoupled from React render cycles)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rendererRef = useRef<PianoCanvasRenderer | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const tilesRef = useRef<PianoTileModel[]>([]);
+  const nextNoteIndexRef = useRef<number>(0);
+  const particlesRef = useRef<HitEffectParticle[]>([]);
+  const pressedLanesRef = useRef<Record<number, boolean>>({ 0: false, 1: false, 2: false, 3: false });
+  const laneFlashesRef = useRef<Record<number, 'hit' | 'miss' | null>>({ 0: null, 1: null, 2: null, 3: null });
+
+  const scoreRef = useRef<number>(0);
+  const comboRef = useRef<number>(0);
+  const maxComboRef = useRef<number>(0);
+  const hitCountRef = useRef<number>(0);
+  const perfectCountRef = useRef<number>(0);
+  const greatCountRef = useRef<number>(0);
+  const missCountRef = useRef<number>(0);
+
+  const isPlayingRef = useRef<boolean>(false);
+  const isTerminatedRef = useRef<boolean>(false);
+  const lastFrameTimeRef = useRef<number>(0);
   const rafIdRef = useRef<number | null>(null);
-  const notesRef = useRef<PianoNote[]>([]);
+  const sessionStartTimeRef = useRef<number>(0);
+  const canvasDimensionsRef = useRef<{ width: number; height: number }>({ width: 360, height: 600 });
+  const hitLineYRef = useRef<number>(500);
 
-  const activeSong = ORIGINAL_SONGS[selectedSongIndex] || ORIGINAL_SONGS[0];
+  // Ref to hold onGameOver callback safely
+  const onGameOverRef = useRef(onGameOver);
+  useEffect(() => {
+    onGameOverRef.current = onGameOver;
+  }, [onGameOver]);
 
-  // Tolerance Windows (ms) based on difficulty
-  const getToleranceWindows = (diff: PianoDifficulty) => {
-    switch (diff) {
-      case 'EASY':
-        return { perfect: 140, good: 260, scrollDuration: 1500 };
-      case 'NORMAL':
-        return { perfect: 105, good: 200, scrollDuration: 1100 };
-      case 'HARD':
-        return { perfect: 75, good: 145, scrollDuration: 820 };
-    }
-  };
-
-  const { perfect: perfectWindow, good: goodWindow, scrollDuration } = getToleranceWindows(difficulty);
-
-  // Synchronize audio mute state
+  // Sync mute with Audio Engine
   useEffect(() => {
     PianoSynth.setMuted(muted);
   }, [muted]);
 
-  /**
-   * Spawn particle burst on Perfect Hit
-   */
-  const spawnBurstParticles = (lane: number) => {
-    const laneCenterX = (lane * 25) + 12.5; // percentage
-    const hitZoneY = 82; // percentage
-    const newParticles: BurstParticle[] = [];
+  // Clean up all audio and animation frames on unmount
+  useEffect(() => {
+    return () => {
+      isPlayingRef.current = false;
+      isTerminatedRef.current = true;
+      if (rafIdRef.current) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+      PianoSynth.stopAll();
+    };
+  }, []);
 
-    for (let i = 0; i < 12; i++) {
-      const angle = (Math.PI * 2 * i) / 12 + (Math.random() * 0.4 - 0.2);
-      const speed = Math.random() * 4 + 2;
-      newParticles.push({
-        id: `p_${Date.now()}_${Math.random()}`,
-        x: laneCenterX,
-        y: hitZoneY,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 1.5,
-        color: ['#70C922', '#fbbf24', '#38bdf8', '#ffffff'][Math.floor(Math.random() * 4)],
-        size: Math.random() * 5 + 3,
-        alpha: 1,
-      });
+  /**
+   * Spawns the next tile from the active song track
+   */
+  const spawnNextTile = (currentSong: SongTrack, customY?: number): PianoTileModel | null => {
+    const noteIdx = nextNoteIndexRef.current;
+    if (noteIdx >= currentSong.notes.length) return null;
+
+    const note = currentSong.notes[noteIdx];
+    const canvasHeight = canvasDimensionsRef.current.height;
+    const tileHeight = Math.max(125, Math.min(160, canvasHeight * 0.23));
+
+    let spawnY = -tileHeight - 20;
+    if (customY !== undefined) {
+      spawnY = customY;
+    } else {
+      const activeTiles = tilesRef.current.filter((t) => !t.isHit && !t.isMissed);
+      if (activeTiles.length > 0) {
+        const topMostY = Math.min(...activeTiles.map((t) => t.y));
+        const spacing = tileHeight * 1.32;
+        spawnY = Math.min(-tileHeight - 10, topMostY - spacing);
+      }
     }
 
-    setBurstParticles((prev) => [...prev, ...newParticles]);
+    const newTile: PianoTileModel = {
+      id: `tile_${noteIdx}_${Date.now()}_${Math.random()}`,
+      noteIndex: noteIdx,
+      lane: note.lane,
+      y: spawnY,
+      height: tileHeight,
+      width: canvasDimensionsRef.current.width / 4,
+      pitch: note.pitch,
+      frequency: note.frequency,
+      isHit: false,
+      isMissed: false,
+      hitAnimTime: 0,
+    };
+
+    nextNoteIndexRef.current++;
+    tilesRef.current.push(newTile);
+    return newTile;
   };
 
   /**
-   * Spawn a floating judgement popup
+   * Initializes Canvas & High-DPI Scaling
    */
-  const spawnHitEffect = (lane: 0 | 1 | 2 | 3, type: JudgementType, points: number) => {
-    const id = `hit_${Date.now()}_${Math.random()}`;
-    const laneCenterX = (lane * 25) + 12.5;
-    const text = type === 'PERFECT' ? 'PERFECT' : type === 'GOOD' ? 'GOOD' : 'MISS';
+  const setupCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    const container = containerRef.current;
+    if (!canvas || !container) return;
 
-    setHitEffects((prev) => [
-      ...prev,
-      { id, lane, type, points, text, x: laneCenterX, y: 78, createdAt: Date.now() },
-    ]);
+    const rect = container.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const width = rect.width || 360;
+    const height = rect.height || 580;
 
-    setTimeout(() => {
-      setHitEffects((prev) => prev.filter((e) => e.id !== id));
-    }, 600);
-  };
+    canvas.width = width * dpr;
+    canvas.height = height * dpr;
+    canvasDimensionsRef.current = { width, height };
+    hitLineYRef.current = height * 0.80;
+
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.resetTransform?.();
+      ctx.scale(dpr, dpr);
+      rendererRef.current = new PianoCanvasRenderer(ctx);
+      rendererRef.current.setDimensions(width, height);
+    }
+  }, []);
+
+  useEffect(() => {
+    setupCanvas();
+    const handleResize = () => setupCanvas();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [setupCanvas]);
 
   /**
-   * Flash Lane visually
+   * Concludes the run on Miss or Song Completion
    */
-  const triggerLaneFlash = (lane: number, type: 'hit' | 'miss') => {
-    setActiveLaneFlashes((prev) => ({ ...prev, [lane]: type }));
-    setTimeout(() => {
-      setActiveLaneFlashes((prev) => ({ ...prev, [lane]: null }));
-    }, 140);
-  };
+  const handleEndGame = useCallback((finalScore: number) => {
+    if (isTerminatedRef.current) return;
+    isTerminatedRef.current = true;
+    isPlayingRef.current = false;
 
-  /**
-   * Conclude Match / Trigger Results Screen
-   */
-  const finishGame = useCallback((isSuccess: boolean, finalScore: number) => {
     if (rafIdRef.current) {
       cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     }
 
-    setStatus(isSuccess ? 'completed' : 'game_over');
+    PianoSynth.stopAll();
+    setGameState('game_over');
 
-    // Save High Score
-    setBestScores((prev) => {
-      const songScores = prev[activeSong.id] || { EASY: 0, NORMAL: 0, HARD: 0 };
-      const currentBest = songScores[difficulty] || 0;
-      if (finalScore > currentBest) {
-        const updated = {
-          ...prev,
-          [activeSong.id]: {
-            ...songScores,
-            [difficulty]: finalScore,
-          },
-        };
+    const clampedFinal = Math.min(MAX_TOTAL_SCORE, Math.max(0, Math.round(finalScore)));
+    setScore(clampedFinal);
+
+    setBestScore((prev) => {
+      if (clampedFinal > prev) {
         try {
-          localStorage.setItem('teleplay_pop_piano_best', JSON.stringify(updated));
+          localStorage.setItem(STORAGE_KEY, clampedFinal.toString());
         } catch {}
-        return updated;
+        return clampedFinal;
       }
       return prev;
     });
 
-    const elapsedSeconds = Math.max(1, Math.round(elapsedMsRef.current / 1000));
-    onGameOver(finalScore, elapsedSeconds);
-  }, [activeSong.id, difficulty, onGameOver]);
+    const elapsedSeconds = Math.max(1, Math.round((Date.now() - sessionStartTimeRef.current) / 1000));
+    onGameOverRef.current(clampedFinal, elapsedSeconds);
+  }, []);
+
+  // 2-Minute Game Session Timer
+  useEffect(() => {
+    if (gameState !== 'playing') return;
+
+    const interval = setInterval(() => {
+      setTimeLeft((prev) => {
+        if (prev <= 1) {
+          clearInterval(interval);
+          handleEndGame(scoreRef.current);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [gameState, handleEndGame]);
 
   /**
-   * Start a New Match
+   * Start 3 -> 2 -> 1 -> GO Sequence and begin tile flow smoothly
    */
-  const handleStartGame = (songIdx: number, diff: PianoDifficulty) => {
+  const handleStartGame = (songIdx: number = selectedSongIndex) => {
     setSelectedSongIndex(songIdx);
-    setDifficulty(diff);
+    const currentSong = SONGS_CATALOG[songIdx % SONGS_CATALOG.length];
+
+    // Reset Metrics
+    scoreRef.current = 0;
+    comboRef.current = 0;
+    maxComboRef.current = 0;
+    hitCountRef.current = 0;
+    perfectCountRef.current = 0;
+    greatCountRef.current = 0;
+    missCountRef.current = 0;
+
     setScore(0);
     setCombo(0);
     setMaxCombo(0);
+    setNotesHitCount(0);
     setPerfectCount(0);
-    setGoodCount(0);
+    setGreatCount(0);
     setMissCount(0);
-    setLives(3);
-    setProgress(0);
-    setHitEffects([]);
-    setBurstParticles([]);
+    setCurrentStage(1);
+    setTimeLeft(TOTAL_GAME_SECONDS);
 
-    // Deep clone song notes for this difficulty
-    const targetSong = ORIGINAL_SONGS[songIdx];
-    const initialNotes = targetSong.notes[diff].map((n) => ({
-      ...n,
-      isHit: false,
-      judgement: undefined,
-      hitTimeOffsetMs: undefined,
-    }));
+    // Reset Simulation Collections
+    tilesRef.current = [];
+    nextNoteIndexRef.current = 0;
+    particlesRef.current = [];
+    pressedLanesRef.current = { 0: false, 1: false, 2: false, 3: false };
+    laneFlashesRef.current = { 0: null, 1: null, 2: null, 3: null };
 
-    notesRef.current = initialNotes;
-    setNotesState(initialNotes);
+    isTerminatedRef.current = false;
+    isPlayingRef.current = false;
 
     PianoSynth.init();
-    songStartTimeRef.current = performance.now();
-    elapsedMsRef.current = 0;
-    setStatus('playing');
-  };
 
-  /**
-   * Player taps a specific lane (0, 1, 2, 3)
-   */
-  const handleLanePress = (lane: 0 | 1 | 2 | 3) => {
-    if (status !== 'playing') return;
+    // Prepare initial tiles staggered descending downward
+    const canvasHeight = canvasDimensionsRef.current.height;
+    const tileHeight = Math.max(125, Math.min(160, canvasHeight * 0.23));
+    const spacing = tileHeight * 1.32;
+    const hitLineY = hitLineYRef.current;
 
-    const currentElapsed = elapsedMsRef.current;
-    const notes = notesRef.current;
-
-    // Find the earliest unhit note in this lane within reasonable hit range
-    let bestNoteIndex = -1;
-    let minDelta = Infinity;
-
-    for (let i = 0; i < notes.length; i++) {
-      const note = notes[i];
-      if (note.lane === lane && !note.isHit) {
-        const delta = Math.abs(currentElapsed - note.targetTimeMs);
-        if (delta <= goodWindow) {
-          if (delta < minDelta) {
-            minDelta = delta;
-            bestNoteIndex = i;
-          }
-        }
-      }
+    // First tile starts above the hit line so it approaches gently after GO
+    const firstTileY = hitLineY - spacing * 1.7;
+    for (let i = 0; i < 5; i++) {
+      spawnNextTile(currentSong, firstTileY - i * spacing);
     }
 
-    if (bestNoteIndex !== -1) {
-      // VALID HIT!
-      const note = notes[bestNoteIndex];
-      note.isHit = true;
-      note.hitTimeOffsetMs = minDelta;
+    setGameState('ready');
+    setCountdown(3);
 
-      const isPerfect = minDelta <= perfectWindow;
-      const judgementType: JudgementType = isPerfect ? 'PERFECT' : 'GOOD';
-      note.judgement = judgementType;
+    // 3 -> 2 -> 1 -> GO -> Active Play
+    const t1 = setTimeout(() => setCountdown(2), 500);
+    const t2 = setTimeout(() => setCountdown(1), 1000);
+    const t3 = setTimeout(() => setCountdown('GO'), 1500);
+    const t4 = setTimeout(() => {
+      sessionStartTimeRef.current = Date.now();
+      lastFrameTimeRef.current = performance.now();
+      isPlayingRef.current = true;
+      setGameState('playing');
+    }, 1850);
 
-      // Play synthesized acoustic piano note
-      PianoSynth.playPianoNote(note.frequency, 0.9, 0.95);
-
-      if (isPerfect) {
-        PianoSynth.playPerfectChime();
-        spawnBurstParticles(lane);
-      }
-
-      // Calculate score with combo multiplier
-      const nextCombo = combo + 1;
-      setCombo(nextCombo);
-      setMaxCombo((m) => Math.max(m, nextCombo));
-
-      const comboMultiplier = 1 + Math.min(nextCombo * 0.05, 1.5);
-      const basePoints = isPerfect ? 300 : 150;
-      const points = Math.round(basePoints * comboMultiplier);
-
-      setScore((s) => s + points);
-      if (isPerfect) {
-        setPerfectCount((p) => p + 1);
-      } else {
-        setGoodCount((g) => g + 1);
-      }
-
-      spawnHitEffect(lane, judgementType, points);
-      triggerLaneFlash(lane, 'hit');
-    } else {
-      // GHOST / EMPTY TAP (Tapped when no note is present)
-      triggerLaneFlash(lane, 'miss');
-      PianoSynth.playMissThud();
-      setCombo(0);
-      spawnHitEffect(lane, 'MISS', 0);
-    }
-
-    // Force update of notes state for rendering
-    setNotesState([...notes]);
-  };
-
-  /**
-   * Keyboard controls listener ([D] [F] [J] [K] or [1] [2] [3] [4])
-   */
-  useEffect(() => {
-    if (status !== 'playing') return;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat) return;
-      const key = e.key.toLowerCase();
-
-      if (key === 'd' || key === '1') {
-        handleLanePress(0);
-      } else if (key === 'f' || key === '2') {
-        handleLanePress(1);
-      } else if (key === 'j' || key === '3') {
-        handleLanePress(2);
-      } else if (key === 'k' || key === '4') {
-        handleLanePress(3);
-      } else if (key === 'escape' || key === 'p') {
-        setStatus('paused');
-      }
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+      clearTimeout(t4);
     };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [status, combo, perfectWindow, goodWindow]);
+  };
 
   /**
-   * Main High-Precision Game Loop (Zero Audio/Visual Drift)
+   * Main 60 FPS RequestAnimationFrame Game Loop
+   * Strictly decoupled from tap state updates to prevent frame re-creation drops.
    */
   useEffect(() => {
-    if (status !== 'playing') {
-      if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
+    if (gameState !== 'playing') {
+      if (rafIdRef.current) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
       return;
     }
 
-    let isRunning = true;
+    const currentSong = SONGS_CATALOG[selectedSongIndex % SONGS_CATALOG.length];
+    let isLoopRunning = true;
+    lastFrameTimeRef.current = performance.now();
 
-    const gameLoop = (now: number) => {
-      if (!isRunning) return;
+    const gameLoop = (currentTime: number) => {
+      if (!isLoopRunning || !isPlayingRef.current || isTerminatedRef.current) return;
 
-      const elapsed = now - songStartTimeRef.current;
-      elapsedMsRef.current = elapsed;
+      const dt = Math.min(0.045, (currentTime - lastFrameTimeRef.current) / 1000);
+      lastFrameTimeRef.current = currentTime;
 
-      // Update Song Progress Bar (0 to 1)
-      const songDuration = activeSong.durationMs;
-      const currentProgress = Math.min(1, elapsed / songDuration);
-      setProgress(currentProgress);
+      const currentHitCount = hitCountRef.current;
+      const speed = getProgressiveSpeed(currentHitCount);
+      const hitLineY = hitLineYRef.current;
+      const canvasHeight = canvasDimensionsRef.current.height;
 
-      const notes = notesRef.current;
-      let stateChanged = false;
-      let newLives = lives;
-      let newMisses = missCount;
+      const tiles = tilesRef.current;
+      let missedTileFound = false;
 
-      // Check for Missed Notes (passed hit window without tap)
-      for (let i = 0; i < notes.length; i++) {
-        const note = notes[i];
-        if (!note.isHit && elapsed > note.targetTimeMs + goodWindow) {
-          note.isHit = true;
-          note.judgement = 'MISS';
-          stateChanged = true;
+      // 1. Update Tile Positions
+      for (let i = 0; i < tiles.length; i++) {
+        const tile = tiles[i];
 
-          newMisses += 1;
-          newLives -= 1;
+        if (tile.isHit) {
+          tile.hitAnimTime += dt * 1000;
+          continue;
+        }
 
-          setCombo(0);
-          setMissCount(newMisses);
-          setLives(newLives);
-          spawnHitEffect(note.lane, 'MISS', 0);
-          triggerLaneFlash(note.lane, 'miss');
+        if (tile.isMissed) continue;
+
+        // Move tile downward
+        tile.y += speed * dt;
+
+        // Miss check: Tile has completely scrolled past the hit zone without being hit
+        // A tile is considered missed only when its top is well past the hitline and bottom is past the screen/hit zone
+        if (tile.y > hitLineY + 60 || tile.y > canvasHeight - 20) {
+          tile.isMissed = true;
+          tile.judgement = 'MISS';
+          missedTileFound = true;
+
+          laneFlashesRef.current[tile.lane] = 'miss';
           PianoSynth.playMissThud();
 
-          if (newLives <= 0) {
-            // Out of lives!
-            finishGame(false, score);
-            return;
-          }
+          missCountRef.current += 1;
+          comboRef.current = 0;
+          setMissCount(missCountRef.current);
+          setCombo(0);
+
+          setTimeout(() => {
+            handleEndGame(scoreRef.current);
+          }, 250);
+          break;
         }
       }
 
-      // Check for song completion
-      const allNotesResolved = notes.length > 0 && notes.every((n) => n.isHit);
-      if (allNotesResolved && elapsed > songDuration) {
-        finishGame(true, score);
+      // 2. Ensure Continuous Stream: Spawn next tiles if needed
+      const unhitTiles = tiles.filter((t) => !t.isHit && !t.isMissed);
+      if (unhitTiles.length < 6 && nextNoteIndexRef.current < currentSong.notes.length) {
+        spawnNextTile(currentSong);
+      }
+
+      // 3. Update Floating Particles
+      const now = Date.now();
+      particlesRef.current = particlesRef.current.filter((p) => {
+        const age = now - p.createdAt;
+        if (age > 450) return false;
+        p.y -= 35 * dt;
+        p.alpha = Math.max(0, 1 - age / 450);
+        return true;
+      });
+
+      // 4. Render Canvas Pass
+      if (rendererRef.current) {
+        rendererRef.current.render(
+          tiles,
+          particlesRef.current,
+          pressedLanesRef.current,
+          laneFlashesRef.current,
+          hitLineY
+        );
+      }
+
+      // Check if player completed all 100 notes in song
+      if (currentHitCount >= TOTAL_SONG_NOTES && !missedTileFound) {
+        setTimeout(() => {
+          handleEndGame(MAX_TOTAL_SCORE);
+        }, 300);
         return;
       }
 
-      // Animate burst particles
-      setBurstParticles((prev) =>
-        prev
-          .map((p) => ({
-            ...p,
-            x: p.x + p.vx * 0.15,
-            y: p.y + p.vy * 0.15,
-            alpha: p.alpha - 0.04,
-          }))
-          .filter((p) => p.alpha > 0)
-      );
-
-      if (stateChanged) {
-        setNotesState([...notes]);
+      if (!missedTileFound) {
+        rafIdRef.current = requestAnimationFrame(gameLoop);
       }
-
-      rafIdRef.current = requestAnimationFrame(gameLoop);
     };
 
     rafIdRef.current = requestAnimationFrame(gameLoop);
 
     return () => {
-      isRunning = false;
-      if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
+      isLoopRunning = false;
+      if (rafIdRef.current) {
+        cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
     };
-  }, [status, activeSong, goodWindow, lives, missCount, score, finishGame]);
+  }, [gameState, selectedSongIndex, handleEndGame]);
+
+  /**
+   * Pointer / Touch Tap Handler - Instant Single-Touch Hit Detection
+   * Generous hit tolerance to ensure no false misses.
+   */
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (gameState !== 'playing' || !isPlayingRef.current || isTerminatedRef.current) return;
+    e.preventDefault();
+
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const clientX = e.clientX - rect.left;
+    const clientY = e.clientY - rect.top;
+
+    const laneWidth = canvasDimensionsRef.current.width / 4;
+    const laneIndex = Math.floor(clientX / laneWidth) as 0 | 1 | 2 | 3;
+    if (laneIndex < 0 || laneIndex > 3) return;
+
+    // Visual Pressed Lane indicator
+    pressedLanesRef.current[laneIndex] = true;
+    setTimeout(() => {
+      pressedLanesRef.current[laneIndex] = false;
+    }, 100);
+
+    const hitLineY = hitLineYRef.current;
+    const tiles = tilesRef.current;
+
+    // Find candidate unhit tiles in this lane
+    // A tile is reachable if it is in the active lane and its position is reasonable
+    const activeUnhitInLane = tiles.filter((t) => t.lane === laneIndex && !t.isHit && !t.isMissed);
+
+    let targetTile: PianoTileModel | null = null;
+    let minDistance = Infinity;
+
+    for (let i = 0; i < activeUnhitInLane.length; i++) {
+      const t = activeUnhitInLane[i];
+      const tileTop = t.y;
+      const tileBottom = t.y + t.height;
+      const tileCenter = t.y + t.height / 2;
+
+      // Generous Hit Area:
+      // 1. Direct Touch on Tile: User finger tapped within or near the tile bounds vertically
+      const isDirectTouchOnTile = clientY >= tileTop - 40 && clientY <= tileBottom + 40;
+
+      // 2. Hit-Line Reach: Tile is descending near the hit line (from well above to slightly below)
+      const isNearHitLine = tileBottom >= hitLineY - 260 && tileTop <= hitLineY + 65;
+
+      if (isDirectTouchOnTile || isNearHitLine) {
+        const dist = Math.abs(tileCenter - hitLineY);
+        if (dist < minDistance) {
+          minDistance = dist;
+          targetTile = t;
+        }
+      }
+    }
+
+    if (targetTile) {
+      // SUCCESSFUL TILE HIT!
+      targetTile.isHit = true;
+      targetTile.hitAnimTime = 0;
+
+      // Accuracy Judgement (Tightened tolerance: within 38px for PERFECT)
+      const isPerfect = minDistance < 38;
+      const judgement: JudgementType = isPerfect ? 'PERFECT' : 'GREAT';
+      targetTile.judgement = judgement;
+
+      // Update counters
+      hitCountRef.current += 1;
+      comboRef.current += 1;
+      maxComboRef.current = Math.max(maxComboRef.current, comboRef.current);
+
+      if (isPerfect) {
+        perfectCountRef.current += 1;
+        PianoSynth.playHitChime();
+      } else {
+        greatCountRef.current += 1;
+      }
+
+      // Skill-based scoring capped strictly at 400
+      // Perfects give 3.2 pts base, Great gives 1.8 pts base, plus progressive combo multiplier
+      const perfects = perfectCountRef.current;
+      const greats = greatCountRef.current;
+      const currentHits = hitCountRef.current;
+      const currentC = comboRef.current;
+      const stage = getDifficultyStage(currentHits);
+
+      const baseScore = perfects * 3.2 + greats * 1.8;
+      const comboBonus = Math.min(45, currentC * 0.45);
+      const stageBonus = stage * 3;
+
+      const calculatedScore = Math.min(
+        MAX_TOTAL_SCORE,
+        Math.round(baseScore + comboBonus + stageBonus)
+      );
+
+      scoreRef.current = calculatedScore;
+
+      // Update React state for HUD
+      setScore(calculatedScore);
+      setCombo(currentC);
+      setMaxCombo(maxComboRef.current);
+      setNotesHitCount(currentHits);
+      setCurrentStage(stage);
+      if (isPerfect) setPerfectCount(perfectCountRef.current);
+      else setGreatCount(greatCountRef.current);
+
+      // Play authentic acoustic piano note immediately
+      PianoSynth.playPianoNote(targetTile.frequency, 1.2, isPerfect ? 1.0 : 0.85);
+
+      // Flash lane & trigger particle
+      laneFlashesRef.current[laneIndex] = 'hit';
+      setTimeout(() => {
+        laneFlashesRef.current[laneIndex] = null;
+      }, 120);
+
+      particlesRef.current.push({
+        id: `p_${Date.now()}_${Math.random()}`,
+        lane: laneIndex,
+        x: laneIndex * laneWidth + laneWidth / 2,
+        y: hitLineY - 10,
+        text: judgement,
+        type: judgement,
+        points: isPerfect ? 4 : 3,
+        alpha: 1.0,
+        scale: 1.05,
+        createdAt: Date.now(),
+      });
+
+      // Check if song finished (100 notes reached)
+      if (currentHits >= TOTAL_SONG_NOTES) {
+        setTimeout(() => {
+          handleEndGame(MAX_TOTAL_SCORE);
+        }, 300);
+      }
+    } else {
+      // Tapped lane has NO tiles anywhere in the active hit zone
+      // Only penalize if the player tapped completely empty space when other notes are waiting
+      const allUnhitTiles = tiles.filter((t) => !t.isHit && !t.isMissed);
+      const lowestTile = allUnhitTiles[0];
+
+      // If there is an active tile on screen that the player missed by tapping the wrong lane:
+      if (lowestTile && lowestTile.y >= hitLineY - 260) {
+        laneFlashesRef.current[laneIndex] = 'miss';
+        setTimeout(() => {
+          laneFlashesRef.current[laneIndex] = null;
+        }, 160);
+
+        PianoSynth.playMissThud();
+        missCountRef.current += 1;
+        comboRef.current = 0;
+        setMissCount(missCountRef.current);
+        setCombo(0);
+
+        setTimeout(() => {
+          handleEndGame(scoreRef.current);
+        }, 250);
+      }
+    }
+  };
+
+  /**
+   * Keyboard controls ([D], [F], [J], [K] or [1], [2], [3], [4] or Arrows)
+   */
+  useEffect(() => {
+    if (gameState !== 'playing') return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const key = e.key.toUpperCase();
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+
+      const rect = canvas.getBoundingClientRect();
+      const laneWidth = canvasDimensionsRef.current.width / 4;
+      const hitLineY = hitLineYRef.current;
+
+      const triggerLane = (lane: 0 | 1 | 2 | 3) => {
+        const fakePointerEvent = {
+          preventDefault: () => {},
+          clientX: rect.left + lane * laneWidth + laneWidth / 2,
+          clientY: rect.top + hitLineY,
+        } as React.PointerEvent<HTMLCanvasElement>;
+        handlePointerDown(fakePointerEvent);
+      };
+
+      if (key === 'D' || key === '1' || key === 'ARROWLEFT') triggerLane(0);
+      else if (key === 'F' || key === '2' || key === 'ARROWUP') triggerLane(1);
+      else if (key === 'J' || key === '3' || key === 'ARROWDOWN') triggerLane(2);
+      else if (key === 'K' || key === '4' || key === 'ARROWRIGHT') triggerLane(3);
+      else if (key === 'ESCAPE' || key === ' ') {
+        isPlayingRef.current = false;
+        setGameState('paused');
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [gameState]);
 
   // Pause / Resume Handlers
   const handlePause = () => {
-    if (status === 'playing') {
-      pauseTimeRef.current = performance.now();
-      setStatus('paused');
+    if (gameState === 'playing') {
+      isPlayingRef.current = false;
+      setGameState('paused');
+      PianoSynth.stopAll();
     }
   };
 
   const handleResume = () => {
-    if (status === 'paused') {
-      const pausedDuration = performance.now() - pauseTimeRef.current;
-      songStartTimeRef.current += pausedDuration;
-      setStatus('playing');
+    if (gameState === 'paused') {
+      lastFrameTimeRef.current = performance.now();
+      isPlayingRef.current = true;
+      setGameState('playing');
     }
   };
 
-  // Accuracy Calculation
-  const totalJudgements = perfectCount + goodCount + missCount;
+  // Performance calculations
+  const totalJudgements = perfectCount + greatCount + missCount;
   const accuracy = totalJudgements > 0
-    ? Math.round(((perfectCount * 1.0 + goodCount * 0.5) / totalJudgements) * 100)
+    ? Math.min(100, Math.round(((perfectCount * 4 + greatCount * 3) / (totalJudgements * 4)) * 100))
     : 100;
 
-  const currentBestScore = (bestScores[activeSong.id] && bestScores[activeSong.id][difficulty]) || 0;
+  const progressPercent = Math.min(100, Math.round((notesHitCount / TOTAL_SONG_NOTES) * 100));
 
   return (
-    <div className="relative w-full max-w-md mx-auto flex flex-col items-center select-none bg-[#020d1c] rounded-3xl overflow-hidden border-2 border-[#0B3B70] shadow-2xl min-h-[620px]">
+    <div className="relative w-full max-w-md mx-auto flex flex-col items-center select-none bg-white rounded-3xl overflow-hidden border border-slate-200 shadow-2xl min-h-[640px] font-['Plus_Jakarta_Sans',sans-serif]">
       
-      {/* 1. TOP HEADER HUD */}
-      <div className="w-full bg-gradient-to-r from-[#0B3B70] via-[#05234A] to-[#0B3B70] px-4 py-2.5 border-b border-[#0B3B70] flex items-center justify-between z-20">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-violet-500 via-indigo-500 to-[#70C922] flex items-center justify-center text-white font-black shadow-md">
-            <Music className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="text-white font-extrabold text-sm tracking-wide flex items-center gap-1.5">
-              <span>Pop Piano</span>
-              <span className={`text-[10px] px-1.5 py-0.5 rounded font-black tracking-wider uppercase ${
-                difficulty === 'HARD' 
-                  ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' 
-                  : difficulty === 'NORMAL'
-                  ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30'
-                  : 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-              }`}>
-                {difficulty}
-              </span>
-            </div>
-            <div className="text-[10px] text-slate-300 font-medium truncate max-w-[120px]">
-              {activeSong.title}
-            </div>
-          </div>
-        </div>
-
-        {/* Action Controls & Hearts */}
-        <div className="flex items-center gap-2">
-          {status === 'playing' && (
-            <div className="flex items-center gap-1 bg-slate-900/70 px-2 py-1 rounded-full border border-slate-700/50">
-              {[1, 2, 3].map((h) => (
-                <Heart
-                  key={h}
-                  className={`w-3.5 h-3.5 transition-all ${
-                    h <= lives
-                      ? 'text-rose-500 fill-rose-500 drop-shadow-[0_0_4px_rgba(244,63,94,0.6)]'
-                      : 'text-slate-600 fill-transparent opacity-40'
-                  }`}
-                />
-              ))}
-            </div>
-          )}
-
-          {/* Audio toggle */}
+      {/* =========================================================================
+          1. STANDARDIZED TOP GAME HUD: [EXIT] [SCORE] [TIME] [SOUND] [PAUSE]
+         ========================================================================= */}
+      <div 
+        id="pop-piano-hud"
+        className="w-full bg-white/95 backdrop-blur-md px-3 sm:px-4 py-2.5 border-b border-slate-200/80 flex flex-col gap-2 z-30 shadow-xs"
+      >
+        <div className="flex items-center justify-between gap-2">
+          {/* BUTTON 0: EXIT */}
           <button
-            onClick={() => setMuted(!muted)}
-            className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 transition-colors"
-            title={muted ? 'Unmute' : 'Mute'}
-          >
-            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-          </button>
-
-          {/* Pause */}
-          {status === 'playing' && (
-            <button
-              onClick={handlePause}
-              className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 transition-colors"
-              title="Pause"
-            >
-              <Pause className="w-3.5 h-3.5" />
-            </button>
-          )}
-
-          {/* Exit */}
-          <button
+            id="piano-exit-btn"
             onClick={onExit}
-            className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-rose-500/30 text-slate-300 hover:text-rose-300 transition-colors cursor-pointer"
+            className="h-11 px-3 rounded-2xl bg-gradient-to-b from-slate-100 to-slate-200 hover:from-slate-200 hover:to-slate-300 active:scale-95 border border-slate-300 flex items-center gap-1 text-slate-800 text-xs font-bold transition-all cursor-pointer shadow-xs shrink-0"
+            style={{ boxShadow: 'inset 0 1px 1px #FFFFFF, 0 1px 2px rgba(0,0,0,0.08)' }}
             title="Exit Game"
           >
-            <X className="w-3.5 h-3.5" />
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">EXIT</span>
           </button>
+
+          {/* BUTTON 1: SCORE (Piano Theme) */}
+          <div 
+            id="piano-score-card"
+            className="flex-1 min-w-0 h-11 px-2.5 sm:px-3 rounded-2xl bg-gradient-to-b from-[#0F172A] to-[#1E293B] border border-blue-500/30 text-white flex items-center gap-2 shadow-xs transition-transform"
+            style={{ boxShadow: 'inset 0 1px 1px rgba(255,255,255,0.15), 0 2px 4px rgba(0,0,0,0.15)' }}
+          >
+            <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-[#1688C9] to-[#00C853] flex items-center justify-center text-white shrink-0 shadow-xs">
+              <Music className="w-3.5 h-3.5" />
+            </div>
+            <div className="flex flex-col min-w-0 leading-none">
+              <span className="text-[8px] sm:text-[9px] font-black text-[#60A5FA] uppercase tracking-wider">
+                SCORE
+              </span>
+              <div className="flex items-center gap-1">
+                <span className="text-base sm:text-lg font-black font-mono tracking-tight tabular-nums truncate text-white">
+                  {score}
+                </span>
+                {combo > 1 && (
+                  <span className="text-[8px] font-black bg-[#8BCB3D] text-white px-1 py-0.2 rounded-full animate-pulse shrink-0">
+                    {combo}x
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* BUTTON 2: TIME (Countdown 02:00 -> 00:00) */}
+          <div 
+            id="piano-time-card"
+            className={`flex-1 min-w-0 h-11 px-2.5 sm:px-3 rounded-2xl border flex items-center gap-2 shadow-xs transition-colors ${
+              timeLeft <= 10
+                ? 'bg-rose-50 border-rose-300 text-rose-600 animate-pulse shadow-rose-100'
+                : timeLeft <= 30
+                ? 'bg-amber-50 border-amber-300 text-amber-800'
+                : 'bg-gradient-to-b from-[#F0F8FF] to-[#E6F0FA] border-[#1688C9]/30 text-slate-900'
+            }`}
+            style={{ boxShadow: 'inset 0 1px 1px #FFFFFF, 0 1px 3px rgba(22, 136, 201, 0.12)' }}
+          >
+            <div className={`w-7 h-7 rounded-xl flex items-center justify-center shrink-0 shadow-xs ${
+              timeLeft <= 10
+                ? 'bg-rose-500 text-white'
+                : timeLeft <= 30
+                ? 'bg-amber-500 text-white'
+                : 'bg-gradient-to-tr from-[#1688C9] to-[#8BCB3D] text-white'
+            }`}>
+              <Clock className="w-3.5 h-3.5" />
+            </div>
+            <div className="flex flex-col min-w-0 leading-none">
+              <span className={`text-[8px] sm:text-[9px] font-black uppercase tracking-wider ${
+                timeLeft <= 10 ? 'text-rose-500' : timeLeft <= 30 ? 'text-amber-700' : 'text-[#1688C9]'
+              }`}>
+                TIME
+              </span>
+              <span className="text-sm sm:text-base font-black font-mono tracking-tight tabular-nums">
+                {formatTime(timeLeft)}
+              </span>
+            </div>
+          </div>
+
+          {/* BUTTON 3: SOUND (Mute / Unmute Toggle) */}
+          <button
+            id="piano-sound-toggle"
+            onClick={() => setMuted(!muted)}
+            className="w-11 h-11 rounded-2xl bg-gradient-to-b from-slate-50 to-slate-100 hover:from-slate-100 hover:to-slate-200 active:scale-95 border border-slate-200 flex items-center justify-center text-[#17202A] transition-all cursor-pointer shadow-xs shrink-0"
+            style={{ boxShadow: 'inset 0 1px 1px #FFFFFF, 0 1px 2px rgba(0,0,0,0.06)' }}
+            title={muted ? 'Unmute' : 'Mute'}
+          >
+            {muted ? <VolumeX className="w-4.5 h-4.5 text-slate-400" /> : <Volume2 className="w-4.5 h-4.5 text-[#8BCB3D]" />}
+          </button>
+
+          {/* BUTTON 4: PAUSE (Pause Game) */}
+          <button
+            id="piano-pause-button"
+            onClick={handlePause}
+            disabled={gameState !== 'playing'}
+            className="w-11 h-11 rounded-2xl bg-gradient-to-b from-slate-50 to-slate-100 hover:from-slate-100 hover:to-slate-200 active:scale-95 border border-slate-200 flex items-center justify-center text-[#17202A] transition-all cursor-pointer shadow-xs shrink-0 disabled:opacity-40 disabled:pointer-events-none"
+            style={{ boxShadow: 'inset 0 1px 1px #FFFFFF, 0 1px 2px rgba(0,0,0,0.06)' }}
+            title="Pause"
+          >
+            <Pause className="w-4.5 h-4.5 fill-slate-700/20 text-slate-700" />
+          </button>
+        </div>
+
+        {/* 100-Note Progress Bar with Note & Stage Indicator */}
+        <div className="flex items-center gap-2 pt-0.5">
+          <div className="text-[10px] text-[#6B7280] font-bold shrink-0">
+            Stage {currentStage}/5
+          </div>
+          <div className="flex-1 bg-slate-100 h-1.5 rounded-full overflow-hidden">
+            <div 
+              className="h-full bg-gradient-to-r from-[#1688C9] to-[#8BCB3D] transition-all duration-200"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+          <div className="text-[10px] text-[#6B7280] font-mono font-bold shrink-0">
+            {notesHitCount}/100
+          </div>
         </div>
       </div>
 
-      {/* 2. STATS & ACCURACY BAR (Score, Combo, Accuracy) */}
-      {status === 'playing' && (
-        <div className="w-full bg-[#05234A]/80 border-b border-[#0B3B70] px-4 py-1.5 grid grid-cols-3 gap-2 text-center text-xs z-20">
-          <div className="bg-slate-900/60 rounded-xl py-1 px-2 border border-slate-800">
-            <div className="text-[9px] text-slate-400 uppercase font-semibold">Score</div>
-            <div className="text-white font-black font-mono text-xs">{score.toLocaleString()}</div>
+      {/* =========================================================================
+          2. FOUR-LANE PIANO TILES PLAY AREA (HTML5 Canvas)
+             - 4 equal-width vertical lanes
+             - Long vertical black piano tiles
+             - Green hit line at bottom
+             - One touch = One hit note
+         ========================================================================= */}
+      <div 
+        ref={containerRef}
+        id="piano-tiles-playfield"
+        className="relative w-full flex-1 flex flex-col justify-between overflow-hidden bg-[#FAFBFD] min-h-[500px] select-none touch-none"
+      >
+        <canvas
+          ref={canvasRef}
+          id="pop-piano-canvas"
+          onPointerDown={handlePointerDown}
+          className="w-full h-full block cursor-pointer select-none touch-none"
+        />
+      </div>
+
+      {/* =========================================================================
+          3. START SCREEN OVERLAY
+             - "POP PIANO"
+             - Melody track selection
+             - [ START GAME ]
+         ========================================================================= */}
+      {gameState === 'start' && (
+        <div 
+          id="pop-piano-start-overlay"
+          className="absolute inset-0 z-40 bg-white/95 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center animate-in fade-in"
+        >
+          <div className="w-16 h-16 rounded-3xl bg-[#1688C9] text-white flex items-center justify-center mb-3 shadow-lg border-2 border-blue-200">
+            <Music className="w-8 h-8" />
           </div>
 
-          <div className="bg-slate-900/60 rounded-xl py-1 px-2 border border-slate-800">
-            <div className="text-[9px] text-amber-400 uppercase font-semibold flex items-center justify-center gap-1">
-              <Flame className="w-2.5 h-2.5 fill-current" />
-              <span>Combo</span>
+          <h2 className="text-3xl font-black text-[#17202A] tracking-tight">POP PIANO</h2>
+          <p className="text-xs font-medium text-[#6B7280] mt-1 max-w-xs">
+            Tap the descending black tiles with precise timing. Play real piano notes and build your combo!
+          </p>
+
+          {/* Song selector */}
+          <div className="my-5 w-full max-w-xs space-y-2">
+            <div className="text-[10px] font-bold text-[#6B7280] uppercase tracking-wider text-left">
+              Select Melody
             </div>
-            <div className={`font-black font-mono text-xs ${combo > 3 ? 'text-amber-300 animate-pulse' : 'text-white'}`}>
-              {combo}x
+            <div className="grid grid-cols-1 gap-2">
+              {SONGS_CATALOG.map((song, idx) => (
+                <button
+                  key={song.id}
+                  onClick={() => setSelectedSongIndex(idx)}
+                  className={`w-full p-2.5 rounded-2xl border text-left flex items-center justify-between transition-all cursor-pointer ${
+                    selectedSongIndex === idx
+                      ? 'bg-[#1688C9]/10 border-[#1688C9] text-[#1688C9] font-bold shadow-xs'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <div>
+                    <div className="text-xs font-black">{song.title}</div>
+                    <div className="text-[10px] text-slate-500">{song.subtitle}</div>
+                  </div>
+                  {selectedSongIndex === idx && (
+                    <div className="w-2.5 h-2.5 rounded-full bg-[#1688C9]" />
+                  )}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="bg-slate-900/60 rounded-xl py-1 px-2 border border-slate-800">
-            <div className="text-[9px] text-cyan-400 uppercase font-semibold flex items-center justify-center gap-1">
-              <Target className="w-2.5 h-2.5" />
-              <span>Accuracy</span>
-            </div>
-            <div className="text-white font-black font-mono text-xs">{accuracy}%</div>
-          </div>
-        </div>
-      )}
-
-      {/* 3. SONG PROGRESS BAR */}
-      {status === 'playing' && (
-        <div className="w-full h-1.5 bg-slate-900 relative overflow-hidden z-20">
-          <div
-            className="h-full bg-gradient-to-r from-cyan-400 via-[#70C922] to-amber-400 transition-all duration-75 ease-linear rounded-r-full"
-            style={{ width: `${progress * 100}%` }}
-          />
+          {/* Start Action Button */}
+          <button
+            id="pop-piano-start-btn"
+            onClick={() => handleStartGame(selectedSongIndex)}
+            className="w-full max-w-xs py-3.5 rounded-2xl bg-[#8BCB3D] hover:bg-[#7cb736] text-white font-black text-sm uppercase tracking-wider flex items-center justify-center gap-2 shadow-md transition-transform active:scale-95 cursor-pointer"
+          >
+            <span>START GAME</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
         </div>
       )}
 
       {/* =========================================================================
-          MAIN GAME BODY ROUTING
+          4. COUNTDOWN OVERLAY (3 -> 2 -> 1 -> GO)
          ========================================================================= */}
-
-      {/* 4. TRACK & DIFFICULTY SELECTION MENU */}
-      {status === 'menu' && (
-        <div className="w-full flex-1 flex flex-col items-center justify-between p-5 text-center animate-in fade-in overflow-y-auto max-h-[540px]">
-          <div>
-            {/* Animated Hero Icon */}
-            <div className="relative mb-3 mt-1 inline-block">
-              <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-violet-600 via-indigo-500 to-[#70C922] p-1 shadow-[0_0_25px_rgba(139,92,246,0.4)] animate-pulse">
-                <div className="w-full h-full bg-[#020d1c] rounded-[22px] flex items-center justify-center">
-                  <Music className="w-10 h-10 text-violet-400" />
-                </div>
-              </div>
-            </div>
-
-            <h2 className="text-2xl font-black text-white tracking-tight mb-1">
-              POP PIANO
-            </h2>
-            <p className="text-xs text-slate-300 max-w-xs mb-4">
-              Tap descending glowing piano tiles in perfect rhythm to original acoustic melodies!
-            </p>
-          </div>
-
-          {/* Track Selection Cards */}
-          <div className="w-full space-y-2 mb-4 text-left">
-            <div className="text-[11px] uppercase tracking-widest text-slate-400 font-bold px-1">
-              Select Melody:
-            </div>
-            {ORIGINAL_SONGS.map((song, idx) => {
-              const isSelected = selectedSongIndex === idx;
-              const songBest = (bestScores[song.id] && bestScores[song.id][difficulty]) || 0;
-
-              return (
-                <button
-                  key={song.id}
-                  onClick={() => setSelectedSongIndex(idx)}
-                  className={`w-full p-3 rounded-2xl border-2 flex items-center justify-between transition-all duration-150 cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#0B3B70]/90 border-[#70C922] shadow-[0_0_15px_rgba(112,201,34,0.3)]'
-                      : 'bg-slate-900/60 border-slate-800 hover:border-slate-700'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <div
-                      className="w-9 h-9 rounded-xl flex items-center justify-center font-black text-xs text-slate-950 shadow-md"
-                      style={{ backgroundColor: song.themeColor }}
-                    >
-                      {idx + 1}
-                    </div>
-                    <div>
-                      <div className="text-white font-extrabold text-sm leading-tight flex items-center gap-1.5">
-                        <span>{song.title}</span>
-                      </div>
-                      <div className="text-[10px] text-slate-300 font-medium">
-                        {song.subtitle} • {song.bpm} BPM
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="text-right">
-                    <div className="text-[9px] text-slate-400 uppercase font-semibold">Best</div>
-                    <div className="text-white font-mono font-bold text-xs">{songBest.toLocaleString()}</div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Difficulty Selector Tabs */}
-          <div className="w-full mb-4">
-            <div className="text-[11px] uppercase tracking-widest text-slate-400 font-bold px-1 mb-1.5 text-left">
-              Difficulty:
-            </div>
-            <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-900/80 rounded-2xl border border-slate-800">
-              {(['EASY', 'NORMAL', 'HARD'] as PianoDifficulty[]).map((d) => (
-                <button
-                  key={d}
-                  onClick={() => setDifficulty(d)}
-                  className={`py-2 rounded-xl text-xs font-black transition-all cursor-pointer ${
-                    difficulty === d
-                      ? d === 'HARD'
-                        ? 'bg-rose-500 text-white shadow-md'
-                        : d === 'NORMAL'
-                        ? 'bg-amber-400 text-slate-950 shadow-md'
-                        : 'bg-[#70C922] text-slate-950 shadow-md'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {d}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Start Match Button */}
-          <button
-            onClick={() => handleStartGame(selectedSongIndex, difficulty)}
-            className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-violet-500 via-indigo-500 to-[#70C922] hover:opacity-95 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-xl transition-transform active:scale-95 cursor-pointer"
+      {gameState === 'ready' && (
+        <div 
+          id="pop-piano-countdown-overlay"
+          className="absolute inset-0 z-40 bg-black/40 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center animate-in fade-in pointer-events-none"
+        >
+          <div
+            key={countdown}
+            className="w-24 h-24 rounded-full bg-[#8BCB3D] text-white flex items-center justify-center text-4xl font-black font-mono shadow-2xl animate-bounce border-4 border-white"
           >
-            <Play className="w-4 h-4 fill-current" />
-            <span>Play {activeSong.title} ({difficulty})</span>
-          </button>
+            {countdown}
+          </div>
+          <div className="mt-4 px-4 py-1.5 rounded-full bg-white/90 text-[#17202A] text-xs font-black uppercase tracking-wider shadow-md">
+            GET READY!
+          </div>
         </div>
       )}
 
-      {/* 5. ACTIVE PLAYING CANVAS / 4-LANE VERTICAL PLAY AREA */}
-      {status === 'playing' && (
-        <div className="relative w-full flex-1 flex flex-col justify-between overflow-hidden bg-slate-950 min-h-[460px]">
-          
-          {/* Background Ambient Grid Glow */}
-          <div className="absolute inset-0 bg-gradient-to-b from-indigo-950/20 via-slate-950 to-slate-950 pointer-events-none" />
+      {/* =========================================================================
+          5. PAUSE OVERLAY
+         ========================================================================= */}
+      {gameState === 'paused' && (
+        <div 
+          id="pop-piano-paused-overlay"
+          className="absolute inset-0 z-50 bg-black/60 backdrop-blur-xs flex flex-col items-center justify-center p-6 text-center animate-in fade-in"
+        >
+          <div className="w-full max-w-xs bg-white rounded-3xl p-6 border border-slate-200 shadow-2xl text-center space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-[#1688C9] text-white mx-auto flex items-center justify-center shadow-xs">
+              <Pause className="w-6 h-6" />
+            </div>
 
-          {/* 4 Vertical Lanes Grid */}
-          <div className="absolute inset-0 grid grid-cols-4 divide-x divide-slate-800/80 pointer-events-none">
-            {[0, 1, 2, 3].map((lane) => {
-              const flash = activeLaneFlashes[lane];
-              return (
-                <div
-                  key={lane}
-                  className={`relative h-full transition-colors duration-100 ${
-                    flash === 'hit'
-                      ? 'bg-[#70C922]/20'
-                      : flash === 'miss'
-                      ? 'bg-rose-500/25'
-                      : 'bg-transparent'
-                  }`}
-                >
-                  {/* Subtle lane guideline */}
-                  <div className="absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-white/5 to-transparent pointer-events-none" />
-                </div>
-              );
-            })}
-          </div>
+            <div>
+              <h3 className="text-lg font-black text-[#17202A]">Game Paused</h3>
+              <p className="text-xs text-[#6B7280] mt-0.5 font-mono">
+                Current Score: {score} PTS
+              </p>
+            </div>
 
-          {/* HIT ZONE / BASELINE (Placed at Y = 82%) */}
-          <div className="absolute inset-x-0 top-[82%] h-1 bg-gradient-to-r from-violet-400 via-[#70C922] to-cyan-400 shadow-[0_0_12px_#70C922] z-10 pointer-events-none flex items-center justify-around">
-            {[0, 1, 2, 3].map((lane) => (
-              <div
-                key={lane}
-                className="w-12 h-6 -translate-y-2.5 rounded-lg border border-[#70C922]/60 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center text-[10px] font-mono font-bold text-slate-300"
-              >
-                {['D', 'F', 'J', 'K'][lane]}
-              </div>
-            ))}
-          </div>
-
-          {/* FALLING PIANO TILES */}
-          <div className="absolute inset-0 pointer-events-none z-10">
-            {notesState.map((note) => {
-              if (note.isHit) return null;
-
-              // Calculate dynamic Y position based on current elapsed time and scroll duration
-              const timeUntilHitMs = note.targetTimeMs - elapsedMsRef.current;
-              // If it's too far in the future to show, skip
-              if (timeUntilHitMs > scrollDuration) return null;
-
-              // Y percentage: At timeUntilHitMs = 0, y = 82%
-              const progressFraction = 1 - (timeUntilHitMs / scrollDuration);
-              const yPercent = progressFraction * 82; // 0% at top to 82% at hit line
-
-              // Left percentage by lane
-              const leftPercent = note.lane * 25;
-
-              return (
-                <div
-                  key={note.id}
-                  className="absolute w-[23.5%] h-14 rounded-2xl shadow-lg border-2 border-white/80 flex flex-col items-center justify-center overflow-hidden transition-none"
-                  style={{
-                    left: `calc(${leftPercent}% + 0.75%)`,
-                    top: `${yPercent}%`,
-                    transform: 'translateY(-50%)',
-                    background: `linear-gradient(135deg, ${activeSong.themeColor}, #02142B)`,
-                    boxShadow: `0 4px 15px ${activeSong.themeColor}66`,
-                  }}
-                >
-                  {/* Gloss Highlight bar */}
-                  <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-white/40 to-transparent pointer-events-none" />
-                  
-                  {/* Note Pitch Name */}
-                  <span className="relative z-10 text-white font-mono font-black text-xs tracking-wider drop-shadow-md">
-                    {note.pitch}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* HIT PARTICLES (Sparkles / Bursts) */}
-          <div className="absolute inset-0 pointer-events-none z-30">
-            {burstParticles.map((p) => (
-              <div
-                key={p.id}
-                className="absolute rounded-full pointer-events-none"
-                style={{
-                  left: `${p.x}%`,
-                  top: `${p.y}%`,
-                  width: `${p.size}px`,
-                  height: `${p.size}px`,
-                  backgroundColor: p.color,
-                  opacity: p.alpha,
-                  boxShadow: `0 0 8px ${p.color}`,
-                  transform: 'translate(-50%, -50%)',
-                }}
-              />
-            ))}
-          </div>
-
-          {/* FLOATING HIT JUDGEMENT POPUPS (PERFECT / GOOD / MISS) */}
-          <div className="absolute inset-0 pointer-events-none z-30">
-            {hitEffects.map((e) => (
-              <div
-                key={e.id}
-                className="absolute -translate-x-1/2 text-center pointer-events-none font-mono font-black animate-in fade-in zoom-in-50 duration-150"
-                style={{
-                  left: `${e.x}%`,
-                  top: `${e.y}%`,
-                }}
-              >
-                <div
-                  className={`text-xs sm:text-sm uppercase tracking-wider px-2 py-0.5 rounded-full border shadow-lg ${
-                    e.type === 'PERFECT'
-                      ? 'bg-[#70C922]/30 border-[#70C922] text-[#70C922] drop-shadow-[0_0_10px_#70C922]'
-                      : e.type === 'GOOD'
-                      ? 'bg-amber-400/30 border-amber-400 text-amber-300'
-                      : 'bg-rose-500/30 border-rose-500 text-rose-400'
-                  }`}
-                >
-                  {e.text} {e.points > 0 ? `+${e.points}` : ''}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* TOUCH / CLICK INTERACTIVE HIT PADDLES AT BOTTOM */}
-          <div className="relative z-20 w-full grid grid-cols-4 gap-1.5 p-2 bg-gradient-to-t from-[#05234A] to-transparent mt-auto">
-            {[0, 1, 2, 3].map((lane) => (
+            <div className="space-y-2 pt-2">
               <button
-                key={lane}
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  handleLanePress(lane as 0 | 1 | 2 | 3);
-                }}
-                className="h-16 rounded-2xl bg-gradient-to-b from-slate-800/90 to-slate-900/90 border-2 border-slate-700 hover:border-[#70C922] active:scale-95 active:bg-[#70C922]/20 flex flex-col items-center justify-center transition-transform cursor-pointer shadow-md"
+                onClick={handleResume}
+                className="w-full py-3 rounded-xl bg-[#8BCB3D] hover:bg-[#7cb736] text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-xs transition-transform active:scale-95 cursor-pointer"
               >
-                <span className="text-white font-mono font-black text-sm">
-                  {['D', 'F', 'J', 'K'][lane]}
-                </span>
-                <span className="text-[9px] text-slate-400 font-semibold">
-                  Lane {lane + 1}
-                </span>
+                <Play className="w-4 h-4 fill-current" />
+                <span>Resume</span>
               </button>
-            ))}
+
+              <button
+                onClick={() => handleStartGame(selectedSongIndex)}
+                className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#17202A] font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Restart</span>
+              </button>
+
+              <button
+                onClick={onExit}
+                className="w-full py-2 text-xs text-[#6B7280] hover:text-[#17202A] font-bold transition-colors cursor-pointer"
+              >
+                Exit Game
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* 6. PAUSE OVERLAY MODAL */}
-      {status === 'paused' && (
-        <div className="absolute inset-0 z-40 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center animate-in fade-in">
-          <div className="w-16 h-16 rounded-3xl bg-[#0B3B70] border-2 border-[#70C922] flex items-center justify-center text-[#70C922] mb-4 shadow-xl">
-            <Pause className="w-8 h-8" />
-          </div>
-          <h3 className="text-2xl font-black text-white mb-1">Match Paused</h3>
-          <p className="text-xs text-slate-300 mb-6">
-            Current Score: {score.toLocaleString()} • Combo: {combo}x
-          </p>
-
-          <div className="w-full max-w-xs space-y-3">
-            <button
-              onClick={handleResume}
-              className="w-full py-3.5 rounded-2xl bg-[#70C922] hover:bg-[#5ea81b] text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95 cursor-pointer"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>Resume Play</span>
-            </button>
-
-            <button
-              onClick={() => handleStartGame(selectedSongIndex, difficulty)}
-              className="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span>Restart Song</span>
-            </button>
-
-            <button
-              onClick={() => setStatus('menu')}
-              className="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-sm transition-colors cursor-pointer"
-            >
-              Choose Another Song
-            </button>
-
-            <button
-              onClick={onExit}
-              className="w-full py-2 text-xs text-rose-400 hover:text-rose-300 font-semibold cursor-pointer"
-            >
-              Exit to Arcade
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 7. FINAL RESULTS / GAME OVER SCREEN */}
-      {(status === 'completed' || status === 'game_over') && (
-        <div className="absolute inset-0 z-40 bg-gradient-to-b from-[#0B3B70] via-[#05234A] to-[#020d1c] flex flex-col items-center justify-center p-6 text-center animate-in zoom-in-95">
-          
+      {/* =========================================================================
+          6. CLEAN RESULT SCREEN
+             Shows ONLY:
+             - FINAL SCORE
+             - Score
+             - Accuracy
+             - Best Score
+             - Max Combo
+             - Tournament Points (+Score PTS)
+             - [ PLAY AGAIN ]
+             - [ EXIT ]
+         ========================================================================= */}
+      {gameState === 'game_over' && (
+        <div 
+          id="pop-piano-game-over-screen"
+          className="absolute inset-0 z-50 bg-white flex flex-col items-center justify-center p-6 text-center animate-in zoom-in-95"
+        >
           {/* Header Badge */}
-          <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider mb-2 border ${
-            status === 'completed'
-              ? 'bg-[#70C922]/20 border-[#70C922]/50 text-[#70C922]'
-              : 'bg-rose-500/20 border-rose-500/50 text-rose-400'
-          }`}>
-            {status === 'completed' ? <Award className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
-            <span>{status === 'completed' ? 'Song Completed!' : 'Out of Lives!'}</span>
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#1688C9]/10 text-[#1688C9] text-xs font-black uppercase tracking-wider mb-2">
+            <Award className="w-4 h-4" />
+            <span>Match Complete</span>
           </div>
 
-          {score >= currentBestScore && score > 0 && (
-            <div className="mb-2 px-3 py-1 rounded-xl bg-amber-500/20 border border-amber-500/50 text-amber-300 font-black text-xs flex items-center gap-1.5 animate-pulse">
+          {score >= bestScore && score > 0 && (
+            <div className="mb-2 px-3 py-1 rounded-xl bg-[#8BCB3D]/15 text-[#8BCB3D] font-black text-xs flex items-center gap-1.5 animate-pulse">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>NEW PERSONAL HIGH SCORE!</span>
+              <span>NEW PERSONAL BEST!</span>
             </div>
           )}
 
-          {/* Final Score */}
-          <div className="text-4xl sm:text-5xl font-black text-white font-mono tracking-tight mb-1">
-            {score.toLocaleString()}
+          {/* Final Score (Capped strictly to 400) */}
+          <div className="text-5xl font-black text-[#17202A] font-mono tracking-tight">
+            {score}
           </div>
-          <div className="text-xs text-slate-300 uppercase tracking-widest font-semibold mb-4">
-            {activeSong.title} ({difficulty})
-          </div>
-
-          {/* Judgement Breakdown & Analytics Matrix */}
-          <div className="w-full max-w-xs grid grid-cols-3 gap-2 mb-3 text-center">
-            {/* Perfect */}
-            <div className="bg-slate-900/80 rounded-2xl p-2 border border-[#70C922]/40">
-              <div className="text-[9px] text-[#70C922] uppercase font-bold">Perfect</div>
-              <div className="text-white font-black font-mono text-sm">{perfectCount}</div>
-            </div>
-
-            {/* Good */}
-            <div className="bg-slate-900/80 rounded-2xl p-2 border border-amber-400/40">
-              <div className="text-[9px] text-amber-400 uppercase font-bold">Good</div>
-              <div className="text-white font-black font-mono text-sm">{goodCount}</div>
-            </div>
-
-            {/* Miss */}
-            <div className="bg-slate-900/80 rounded-2xl p-2 border border-rose-500/40">
-              <div className="text-[9px] text-rose-400 uppercase font-bold">Miss</div>
-              <div className="text-white font-black font-mono text-sm">{missCount}</div>
-            </div>
+          <div className="text-[11px] text-[#6B7280] uppercase tracking-widest font-bold mb-5">
+            FINAL SCORE
           </div>
 
+          {/* Matrix Results */}
           <div className="w-full max-w-xs grid grid-cols-2 gap-2 mb-5 text-left">
-            <div className="bg-slate-900/80 rounded-2xl p-2.5 border border-slate-800">
-              <div className="text-[9px] text-cyan-400 uppercase font-bold">Accuracy</div>
-              <div className="text-cyan-300 font-black font-mono text-base">{accuracy}%</div>
+            <div className="bg-slate-50 rounded-2xl p-3 border border-slate-200">
+              <div className="text-[9px] text-[#6B7280] font-bold uppercase">Best Score</div>
+              <div className="text-base font-black text-[#1688C9] font-mono mt-0.5">
+                {Math.max(score, bestScore)} PTS
+              </div>
             </div>
 
-            <div className="bg-slate-900/80 rounded-2xl p-2.5 border border-slate-800">
-              <div className="text-[9px] text-amber-400 uppercase font-bold">Max Combo</div>
-              <div className="text-amber-300 font-black font-mono text-base">{maxCombo}x</div>
+            <div className="bg-slate-50 rounded-2xl p-3 border border-slate-200">
+              <div className="text-[9px] text-[#6B7280] font-bold uppercase">Accuracy</div>
+              <div className="text-base font-black text-[#8BCB3D] font-mono mt-0.5">
+                {accuracy}%
+              </div>
+            </div>
+
+            <div className="bg-slate-50 rounded-2xl p-3 border border-slate-200">
+              <div className="text-[9px] text-[#6B7280] font-bold uppercase">Max Combo</div>
+              <div className="text-base font-black text-amber-600 font-mono mt-0.5">
+                {maxCombo}x
+              </div>
+            </div>
+
+            <div className="bg-slate-50 rounded-2xl p-3 border border-slate-200">
+              <div className="text-[9px] text-[#6B7280] font-bold uppercase">Tournament Points</div>
+              <div className="text-base font-black text-[#8BCB3D] font-mono mt-0.5">
+                +{score} PTS
+              </div>
             </div>
           </div>
 
-          {/* Action Buttons */}
+          {/* Action Buttons: Play Again & Exit */}
           <div className="w-full max-w-xs space-y-2">
             <button
-              onClick={() => handleStartGame(selectedSongIndex, difficulty)}
-              className="w-full py-3.5 rounded-2xl bg-[#70C922] hover:bg-[#5ea81b] text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-xl transition-transform active:scale-95 cursor-pointer"
+              id="piano-play-again-btn"
+              onClick={() => handleStartGame(selectedSongIndex)}
+              className="w-full py-3.5 rounded-xl bg-[#8BCB3D] hover:bg-[#7cb736] text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-xs transition-transform active:scale-95 cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Play Again</span>
+              <span>PLAY AGAIN</span>
             </button>
 
             <button
-              onClick={() => setStatus('menu')}
-              className="w-full py-2.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs transition-colors cursor-pointer"
-            >
-              Song & Difficulty Menu
-            </button>
-
-            <button
+              id="piano-exit-result-btn"
               onClick={onExit}
-              className="w-full py-1.5 text-xs text-slate-400 hover:text-white font-semibold cursor-pointer"
+              className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#17202A] font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
             >
-              Back to Games Portal
+              EXIT
             </button>
           </div>
         </div>

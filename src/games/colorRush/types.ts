@@ -2,8 +2,6 @@
  * Color Rush - Types & Interfaces
  */
 
-export type GameDifficulty = 'EASY' | 'NORMAL' | 'HARD';
-
 export interface ColorItem {
   id: string;
   hex: string;
@@ -12,28 +10,17 @@ export interface ColorItem {
   isCorrect: boolean;
 }
 
-export interface ColorRushState {
-  difficulty: GameDifficulty;
-  status: 'menu' | 'playing' | 'paused' | 'game_over';
-  score: number;
-  combo: number;
-  maxCombo: number;
-  lives: number;
-  maxLives: number;
-  round: number;
-  totalTaps: number;
-  correctTaps: number;
-  targetColor: ColorItem | null;
-  options: ColorItem[];
-  roundTimeLimitMs: number;
-  timeRemainingMs: number;
-  bestScores: Record<GameDifficulty, number>;
-}
-
 export interface FloatingPoint {
   id: string;
   points: number;
   comboText?: string;
-  x: number;
-  y: number;
+  isBonus?: boolean;
+}
+
+export interface ColorRushRoundResult {
+  round: number;
+  isCorrect: boolean;
+  reactionTimeMs: number;
+  pointsEarned: number;
+  combo: number;
 }

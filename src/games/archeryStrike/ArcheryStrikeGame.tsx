@@ -1,38 +1,44 @@
 /**
- * ARCHERY STRIKE - Original Ballistic Precision Archery Game
+ * ARCHERY STRIKE 3D - Commercial Grade Ballistic Archery Tournament
  * 
  * Features:
- * - 10 Arrows per session across escalating distances (20m to 75m)
- * - Dynamic aerodynamic wind system with real-time compass direction & m/s velocity
- * - Touch & Mouse drag pullback bow mechanics with dynamic power & angle sights
- * - Realistic ballistic physics (gravity drop, launch velocity, wind drift)
- * - Visual 3D perspective arrow flight animation with speed trails & impact wobble
- * - 10-Ring scoring system (Bullseye 100, Gold 90, Red 70-80, Blue 50-60, Black 30-40, White 10-20, Miss 0)
- * - Detailed score card, accuracy percentage, bullseye count, and local high score persistence
+ * - Real First-Person 3D WebGL Engine with Camera-Rigged Recurve Bow & Archer Hand
+ * - Dynamic 3D Bow Limbs Tension, Animated Draw String & Nocked Arrow
+ * - Real 3D Archery Range: Grassy turf, distance lane markers, trees, mountain horizon, sky dome & lighting
+ * - Physical 3D Targets with Depth, Multi-Layer Tournament Ring Faceplates, Wooden A-Frame Stands & Wobble Physics
+ * - Target Manager supporting 1, 2, 3+ simultaneous targets, elevated ridges, and moving target tracks
+ * - 10 Progressive Tournament Stages (distances from 30m to 72m, moving targets, varying winds)
+ * - 3D Ballistic Trajectory: Launch velocity, gravity drop arc, crosswind deflection, velocity vector alignment
+ * - Arrow physically embeds into 3D target faceplate and remains visible across multiple shots
+ * - Skill-based Scoring Engine with Absolute Hard Maximum of 400 PTS (Math.min(400, score))
+ * - Zero-Latency Web Audio Synthesizer: Bow draw, tension strain, release twang, flight whoosh, wooden thud, golden fanfare
+ * - Professional EthioFantasy HUD: Deep Navy (#071B2D), Pitch Green (#0A7C45), Gold (#FFD54F), White (#FFFFFF)
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { GameDefinition } from '../../types';
-import { RingType, ShotResult, ArrowFlight, WindCondition } from './types';
+import { RingType, ShotResult, WindCondition, StageDefinition } from './types';
+import { ARCHERY_STAGES } from './stages';
+import { Archery3DScene, HitResult } from './archery3DScene';
 import { ArcheryAudio } from './audio';
 import {
   Target,
   Wind,
-  Compass,
   Award,
   Play,
   RotateCcw,
   Volume2,
   VolumeX,
   X,
+  Crosshair,
   Sparkles,
-  ChevronRight,
-  Flame,
-  CheckCircle2,
-  AlertTriangle,
-  Eye,
-  Crosshair
+  Pause,
+  ArrowRight,
+  ShieldCheck,
+  Zap,
 } from 'lucide-react';
+
+export type ArcheryGameState = 'menu' | 'aiming' | 'flying' | 'impact' | 'stage_transition' | 'paused' | 'results';
 
 interface ArcheryStrikeGameProps {
   game: GameDefinition;
@@ -41,7 +47,7 @@ interface ArcheryStrikeGameProps {
   isAudioEnabled?: boolean;
 }
 
-const STORAGE_KEY = 'teleplay_archery_strike_best';
+const STORAGE_KEY = 'teleplay_archery_3d_best';
 
 export const ArcheryStrikeGame: React.FC<ArcheryStrikeGameProps> = ({
   game,
@@ -49,133 +55,152 @@ export const ArcheryStrikeGame: React.FC<ArcheryStrikeGameProps> = ({
   onExit,
   isAudioEnabled = true,
 }) => {
-  // Game Status
-  const [status, setStatus] = useState<'menu' | 'aiming' | 'flying' | 'impact' | 'completed'>('menu');
+  // Navigation & Game Status
+  const [status, setStatus] = useState<ArcheryGameState>('menu');
   const [muted, setMuted] = useState(!isAudioEnabled);
-  const [currentArrow, setCurrentArrow] = useState(1); // 1 to 10
-  const [totalScore, setTotalScore] = useState(0);
-  const [bullseyeCount, setBullseyeCount] = useState(0);
-  const [shotHistory, setShotHistory] = useState<ShotResult[]>([]);
-  const [lastPopup, setLastPopup] = useState<{ text: string; score: number; type: RingType } | null>(null);
 
-  // Persistent High Score
+  // Tournament Stages & Session State
+  const [stageIndex, setStageIndex] = useState(0); // 0 to 9 (10 stages)
+  const currentStage: StageDefinition = ARCHERY_STAGES[stageIndex] || ARCHERY_STAGES[0];
+
+  const [currentArrow, setCurrentArrow] = useState(1); // 1 to 10
+  const [totalScore, setTotalScore] = useState(0); // Strictly capped at 400
+  const [bullseyeCount, setBullseyeCount] = useState(0);
+  const [streakCount, setStreakCount] = useState(0);
+  const [shotHistory, setShotHistory] = useState<ShotResult[]>([]);
   const [bestScore, setBestScore] = useState<number>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
-      return saved ? parseInt(saved, 10) : 0;
+      return saved ? Math.min(400, parseInt(saved, 10)) : 0;
     } catch {
       return 0;
     }
   });
 
-  // Pullback & Aim State
-  const [isPulling, setIsPulling] = useState(false);
-  const [pullPower, setPullPower] = useState(0); // 0.0 to 1.0
-  const [aimAngle, setAimAngle] = useState(0); // radians (-0.4 to 0.4)
-  const [elevation, setElevation] = useState(0); // vertical aim adjustment (-0.3 to 0.3)
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  // Aiming UI State
+  const [isAiming, setIsAiming] = useState(false);
+  const [drawPower, setDrawPower] = useState(0); // 0 to 1
+  const [aimYaw, setAimYaw] = useState(0);
+  const [aimPitch, setAimPitch] = useState(0);
 
-  // Target & Wind Configuration for Current Arrow
-  const [wind, setWind] = useState<WindCondition>({ speed: 1.2, directionDegrees: 45, label: 'Gentle Breeze' });
-  const [targetDistance, setTargetDistance] = useState(20); // meters
-  const [targetMotionPhase, setTargetMotionPhase] = useState(0);
+  // Recent Impact Feedback Popup
+  const [lastPopup, setLastPopup] = useState<{
+    text: string;
+    points: number;
+    ring: RingType;
+  } | null>(null);
 
-  // Canvas & Flight Loop Refs
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const flightRafRef = useRef<number | null>(null);
-  const flightStateRef = useRef<ArrowFlight>({
-    active: false,
-    startX: 0,
-    startY: 0,
-    currentX: 0,
-    currentY: 0,
-    currentZ: 0,
-    vx: 0,
-    vy: 0,
-    vz: 0,
-    angle: 0,
-    progress: 0,
-    trail: [],
-  });
+  // Stage Transition Banner State
+  const [transitionData, setTransitionData] = useState<{
+    stageNum: number;
+    title: string;
+    description: string;
+    distance: number;
+  } | null>(null);
 
-  const sessionStartTimeRef = useRef<number>(0);
-  const targetWobbleRef = useRef<number>(0);
-  const embeddedArrowsRef = useRef<{ x: number; y: number; angle: number }[]>([]);
+  // 3D Scene Refs
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const scene3DRef = useRef<Archery3DScene | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number; yaw: number; pitch: number } | null>(null);
+  const startTimeRef = useRef<number>(0);
+  const isDraggingRef = useRef(false);
 
-  // Synchronize audio mute
+  // Synchronize Audio Mute State
   useEffect(() => {
     ArcheryAudio.setMuted(muted);
   }, [muted]);
 
-  /**
-   * Compute Distance & Wind for a given arrow number (1 to 10)
-   */
-  const getRoundConditions = (arrowNum: number): { distance: number; wind: WindCondition } => {
-    // Distance progression (20m -> 30m -> 45m -> 60m -> 75m)
-    let dist = 20;
-    if (arrowNum <= 2) dist = 20;
-    else if (arrowNum <= 4) dist = 30;
-    else if (arrowNum <= 6) dist = 45;
-    else if (arrowNum <= 8) dist = 60;
-    else dist = 75;
+  // Initialize 3D WebGL Scene on Mount
+  useEffect(() => {
+    if (!containerRef.current) return;
 
-    // Wind generation
-    const windSpeed = parseFloat((0.8 + (arrowNum / 10) * 5.2 + (Math.random() * 1.5 - 0.75)).toFixed(1));
-    const windDeg = Math.round(Math.random() * 360);
-    const label =
-      windSpeed < 2.0
-        ? 'Light Air'
-        : windSpeed < 4.0
-        ? 'Gentle Breeze'
-        : windSpeed < 6.0
-        ? 'Fresh Wind'
-        : 'Championship Gusts';
+    if (!scene3DRef.current) {
+      const scene = new Archery3DScene(containerRef.current);
+      scene3DRef.current = scene;
+      scene.setStage(currentStage);
+    }
 
-    return {
-      distance: dist,
-      wind: { speed: windSpeed, directionDegrees: windDeg, label },
+    return () => {
+      if (scene3DRef.current) {
+        scene3DRef.current.dispose();
+        scene3DRef.current = null;
+      }
     };
-  };
+  }, []);
+
+  // Sync Stage updates with 3D Scene
+  useEffect(() => {
+    if (scene3DRef.current && currentStage) {
+      scene3DRef.current.setStage(currentStage);
+    }
+  }, [stageIndex]);
 
   /**
-   * Initialize a new 10-arrow session
+   * Conclude Tournament Match (Strictly capped at 400 PTS)
    */
-  const handleStartGame = () => {
+  const finishGame = useCallback(
+    (finalScore: number, bullseyes: number) => {
+      const cappedFinalScore = Math.min(400, Math.max(0, finalScore));
+      setStatus('results');
+
+      if (cappedFinalScore > bestScore) {
+        setBestScore(cappedFinalScore);
+        try {
+          localStorage.setItem(STORAGE_KEY, cappedFinalScore.toString());
+        } catch {}
+      }
+
+      const durationSeconds = Math.max(
+        1,
+        Math.round((performance.now() - startTimeRef.current) / 1000)
+      );
+      onGameOver(cappedFinalScore, durationSeconds);
+    },
+    [bestScore, onGameOver]
+  );
+
+  /**
+   * Start New 10-Stage Tournament Session
+   */
+  const handleStartTournament = () => {
+    setStageIndex(0);
     setCurrentArrow(1);
     setTotalScore(0);
     setBullseyeCount(0);
+    setStreakCount(0);
     setShotHistory([]);
     setLastPopup(null);
-    embeddedArrowsRef.current = [];
+    setDrawPower(0);
+    setAimYaw(0);
+    setAimPitch(0);
+    isDraggingRef.current = false;
 
-    const firstRound = getRoundConditions(1);
-    setTargetDistance(firstRound.distance);
-    setWind(firstRound.wind);
-
-    sessionStartTimeRef.current = performance.now();
-    setStatus('aiming');
+    startTimeRef.current = performance.now();
     ArcheryAudio.init();
+
+    if (scene3DRef.current) {
+      scene3DRef.current.clearAllEmbeddedArrows();
+      scene3DRef.current.setStage(ARCHERY_STAGES[0]);
+      scene3DRef.current.setAim(0, 0, 0);
+    }
+
+    // Show Stage 1 Banner then enter aiming
+    setTransitionData({
+      stageNum: 1,
+      title: ARCHERY_STAGES[0].title,
+      description: ARCHERY_STAGES[0].description,
+      distance: ARCHERY_STAGES[0].targetDistance,
+    });
+    setStatus('stage_transition');
+
+    setTimeout(() => {
+      setTransitionData(null);
+      setStatus('aiming');
+    }, 1200);
   };
 
   /**
-   * Conclude Match & Save Record
-   */
-  const finishGame = useCallback((finalScore: number, bullseyes: number) => {
-    setStatus('completed');
-
-    if (finalScore > bestScore) {
-      setBestScore(finalScore);
-      try {
-        localStorage.setItem(STORAGE_KEY, finalScore.toString());
-      } catch {}
-    }
-
-    const durationSeconds = Math.max(1, Math.round((performance.now() - sessionStartTimeRef.current) / 1000));
-    onGameOver(finalScore, durationSeconds);
-  }, [bestScore, onGameOver]);
-
-  /**
-   * Pointer Down (Start Bow Draw)
+   * Pointer/Touch Event Handlers for First-Person Aiming & Draw
    */
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (status !== 'aiming') return;
@@ -183,718 +208,610 @@ export const ArcheryStrikeGame: React.FC<ArcheryStrikeGameProps> = ({
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
 
-    dragStartRef.current = { x, y };
-    setIsPulling(true);
-    ArcheryAudio.playBowPull(0.3);
+    touchStartRef.current = { x, y, yaw: aimYaw, pitch: aimPitch };
+    isDraggingRef.current = true;
+    setIsAiming(true);
+    ArcheryAudio.init();
+    ArcheryAudio.playBowPull(0.4);
   };
 
-  /**
-   * Pointer Move (Aim & Pull Distance)
-   */
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isPulling || !dragStartRef.current) return;
+    if (!isDraggingRef.current || !touchStartRef.current || status !== 'aiming') return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const currentX = e.clientX - rect.left;
-    const currentY = e.clientY - rect.top;
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
 
-    const dx = dragStartRef.current.x - currentX;
-    const dy = currentY - dragStartRef.current.y; // pulling down increases power
+    const dx = x - touchStartRef.current.x;
+    const dy = y - touchStartRef.current.y;
 
-    const pullDist = Math.sqrt(dx * dx + dy * dy);
-    const maxPull = 120;
-    const power = Math.min(1.0, Math.max(0.1, pullDist / maxPull));
-    setPullPower(power);
+    // Calibrated aim sensitivity
+    const sensitivity = 0.0018;
+    const nextYaw = touchStartRef.current.yaw - dx * sensitivity;
+    const nextPitch = touchStartRef.current.pitch + dy * sensitivity;
 
-    // Aim angles
-    const rawAngle = Math.atan2(-dx, dy); // left/right yaw
-    setAimAngle(Math.max(-0.45, Math.min(0.45, rawAngle)));
+    // Pull power based on downward drag distance
+    const pullDist = Math.max(0, dy);
+    const power = Math.min(1.0, Math.max(0.1, pullDist / 95));
 
-    const rawElevation = (dy / maxPull) * 0.35;
-    setElevation(Math.max(-0.25, Math.min(0.35, rawElevation)));
-  };
+    setAimYaw(nextYaw);
+    setAimPitch(nextPitch);
+    setDrawPower(power);
 
-  /**
-   * Pointer Up / Release Bow -> Loose Arrow!
-   */
-  const handlePointerUp = () => {
-    if (!isPulling || status !== 'aiming') return;
-    setIsPulling(false);
-    dragStartRef.current = null;
-
-    if (pullPower < 0.25) {
-      // Pull was too weak / cancelled
-      setPullPower(0);
-      return;
+    if (scene3DRef.current) {
+      scene3DRef.current.setAim(nextYaw, nextPitch, power);
     }
 
-    // Launch the arrow!
+    // Audio strain feedback as power climbs
+    if (Math.random() < 0.12) {
+      ArcheryAudio.playBowPull(power);
+    }
+  };
+
+  const handlePointerUp = () => {
+    if (!isDraggingRef.current || status !== 'aiming') return;
+    isDraggingRef.current = false;
+    setIsAiming(false);
+    touchStartRef.current = null;
+
+    if (drawPower >= 0.22) {
+      // Release bowstring to launch arrow!
+      launchArrow();
+    } else {
+      // Cancel draw
+      setDrawPower(0);
+      if (scene3DRef.current) {
+        scene3DRef.current.setAim(aimYaw, aimPitch, 0);
+      }
+    }
+  };
+
+  /**
+   * Launch Arrow Ballistic Trajectory
+   */
+  const launchArrow = () => {
+    if (!scene3DRef.current) return;
+
     setStatus('flying');
     ArcheryAudio.playBowRelease();
+    ArcheryAudio.playFlightWhoosh(600 + currentStage.targetDistance * 8);
 
-    // Wind Vector calculation (convert polar wind to Cartesian drift)
-    const windRad = (wind.directionDegrees * Math.PI) / 180;
-    const windForceX = Math.cos(windRad) * wind.speed;
-    const windForceY = Math.sin(windRad) * wind.speed;
+    const launched = scene3DRef.current.launchArrow((res: HitResult) => {
+      handleShotResolution(res);
+    });
 
-    // Flight configuration
-    const flightDurationMs = 700 + targetDistance * 10;
-    const flightStartTime = performance.now();
-
-    // Target moving oscillation for later rounds
-    const targetMovement = currentArrow >= 7 ? Math.sin(targetMotionPhase) * 25 : 0;
-
-    flightStateRef.current = {
-      active: true,
-      startX: 220,
-      startY: 420,
-      currentX: 220,
-      currentY: 420,
-      currentZ: 0,
-      vx: aimAngle * 220,
-      vy: -elevation * 200,
-      vz: 1.0,
-      angle: aimAngle,
-      progress: 0,
-      trail: [],
-    };
-
-    let animationId: number;
-
-    const animateFlight = (now: number) => {
-      const elapsed = now - flightStartTime;
-      const progress = Math.min(1.0, elapsed / flightDurationMs);
-
-      // Parabolic flight trajectory
-      const gravityDrop = Math.pow(progress, 2) * (targetDistance * 1.8) * (1.1 - pullPower * 0.4);
-      const windDriftX = windForceX * progress * (targetDistance * 0.85);
-      const windDriftY = windForceY * progress * (targetDistance * 0.4);
-
-      // Interpolate 3D position
-      const curX = 220 + (aimAngle * 300 * progress) + windDriftX;
-      const curY = 420 - (progress * 260) + gravityDrop - windDriftY;
-      const curZ = progress; // 0 (front) to 1 (at target)
-
-      flightStateRef.current.currentX = curX;
-      flightStateRef.current.currentY = curY;
-      flightStateRef.current.currentZ = curZ;
-      flightStateRef.current.progress = progress;
-
-      // Add to flight trail
-      flightStateRef.current.trail.push({ x: curX, y: curY, z: curZ, alpha: 1.0 });
-
-      if (progress < 1.0) {
-        animationId = requestAnimationFrame(animateFlight);
-      } else {
-        // IMPACT!
-        handleArrowImpact(curX, curY, targetMovement);
-      }
-    };
-
-    animationId = requestAnimationFrame(animateFlight);
+    if (!launched) {
+      setStatus('aiming');
+    }
   };
 
   /**
-   * Handle Arrow Impact with Target
+   * Handle Ballistic Arrow Hit/Miss Resolution
+   * Computes exact score (capped at 400 PTS total tournament maximum)
    */
-  const handleArrowImpact = (arrowX: number, arrowY: number, targetShiftX: number) => {
+  const handleShotResolution = (result: HitResult) => {
     setStatus('impact');
 
-    // Target Center is at (220 + targetShiftX, 160)
-    const targetCenterX = 220 + targetShiftX;
-    const targetCenterY = 160;
-
-    // Target visual radius scales down with distance (e.g. 65px at 20m, 32px at 75m)
-    const targetRadius = Math.max(28, 70 - (targetDistance - 20) * 0.65);
-
-    const deltaX = arrowX - targetCenterX;
-    const deltaY = arrowY - targetCenterY;
-    const impactDistance = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-
-    // Evaluate concentric rings
-    const ringFraction = impactDistance / targetRadius;
-
-    let ring: RingType = 'MISS';
-    let points = 0;
-
-    if (ringFraction <= 0.12) {
-      ring = 'BULLSEYE';
-      points = 100;
-    } else if (ringFraction <= 0.25) {
-      ring = 'GOLD';
-      points = 90;
-    } else if (ringFraction <= 0.42) {
-      ring = 'RED';
-      points = 80;
-    } else if (ringFraction <= 0.58) {
-      ring = 'RED';
-      points = 70;
-    } else if (ringFraction <= 0.72) {
-      ring = 'BLUE';
-      points = 60;
-    } else if (ringFraction <= 0.85) {
-      ring = 'BLACK';
-      points = 40;
-    } else if (ringFraction <= 1.0) {
-      ring = 'WHITE';
-      points = 20;
-    } else {
-      ring = 'MISS';
-      points = 0;
-    }
-
+    const ring = result.ring;
     const isBull = ring === 'BULLSEYE';
-    ArcheryAudio.playTargetHit(isBull);
-    if (ring === 'MISS') {
+    const isHit = result.hit && ring !== 'MISS';
+
+    // Audio Impact Feedback
+    if (isHit) {
+      ArcheryAudio.playTargetHit(ring);
+    } else {
       ArcheryAudio.playMissThud();
     }
 
-    // Embed arrow on target
-    if (ring !== 'MISS') {
-      embeddedArrowsRef.current.push({
-        x: deltaX,
-        y: deltaY,
-        angle: aimAngle,
-      });
-      targetWobbleRef.current = 10;
+    // Dynamic Streak Management
+    const nextStreak = isHit ? streakCount + 1 : 0;
+    setStreakCount(nextStreak);
+
+    // =========================================================================
+    // SCORING ENGINE: ABSOLUTE TOURNAMENT MAXIMUM = 400 PTS
+    // Max points per arrow = ~40 PTS across 10 tournament shots = 400 Max Total
+    // =========================================================================
+    let shotPoints = 0;
+    if (ring === 'BULLSEYE') {
+      // 36 - 40 points based on distance & streak
+      const distBonus = Math.min(4, Math.round((currentStage.targetDistance - 30) * 0.08));
+      const streakBonus = Math.min(2, Math.floor(nextStreak / 2));
+      shotPoints = Math.min(40, 35 + distBonus + streakBonus);
+    } else if (ring === 'GOLD') {
+      const distBonus = Math.min(3, Math.round((currentStage.targetDistance - 30) * 0.06));
+      shotPoints = Math.min(34, 28 + distBonus);
+    } else if (ring === 'RED') {
+      shotPoints = Math.min(26, 20 + Math.round((currentStage.targetDistance - 30) * 0.05));
+    } else if (ring === 'BLUE') {
+      shotPoints = 14;
+    } else if (ring === 'WHITE') {
+      shotPoints = 8;
+    } else {
+      shotPoints = 0; // MISS = 0 PTS
     }
 
-    const nextScore = totalScore + points;
+    // Strictly enforce 400 maximum total score
+    const nextTotalScore = Math.min(400, totalScore + shotPoints);
     const nextBullseyes = bullseyeCount + (isBull ? 1 : 0);
-    setTotalScore(nextScore);
+
+    setTotalScore(nextTotalScore);
     setBullseyeCount(nextBullseyes);
 
+    // Record Shot History Record
     const shotRecord: ShotResult = {
       arrowNumber: currentArrow,
-      distanceMeters: targetDistance,
-      windSpeed: wind.speed,
-      windAngle: wind.directionDegrees,
+      stageNumber: currentStage.stageNumber,
+      distanceMeters: currentStage.targetDistance,
+      windSpeed: currentStage.wind.speed,
+      windAngle: currentStage.wind.directionDegrees,
       ring,
-      score: points,
-      hitX: deltaX / targetRadius,
-      hitY: deltaY / targetRadius,
+      baseScore: shotPoints,
+      distanceBonus: currentStage.targetDistance,
+      streakMultiplier: nextStreak > 1 ? 1.05 : 1.0,
+      totalShotScore: shotPoints,
+      hitX: result.hitNormalizedX,
+      hitY: result.hitNormalizedY,
+      impactDistance: result.distanceFromCenter,
       timestamp: Date.now(),
+      targetId: result.targetId || 'target-0',
     };
 
     setShotHistory((prev) => [...prev, shotRecord]);
 
+    // Popup Feedback Badge
     setLastPopup({
-      text: ring === 'BULLSEYE' ? 'BULLSEYE!' : ring === 'MISS' ? 'MISS' : `${ring} RING`,
-      score: points,
-      type: ring,
+      text:
+        ring === 'BULLSEYE'
+          ? '★ BULLSEYE! ★'
+          : ring === 'MISS'
+          ? 'MISS'
+          : `${ring} RING`,
+      points: shotPoints,
+      ring,
     });
 
-    // Advance to next arrow or complete game after brief pause
+    // Advance Stage or Complete Match after short impact display
     setTimeout(() => {
-      if (currentArrow >= 10) {
-        finishGame(nextScore, nextBullseyes);
+      if (currentArrow >= 10 || stageIndex >= ARCHERY_STAGES.length - 1) {
+        // Tournament Finished
+        ArcheryAudio.playStageWin();
+        finishGame(nextTotalScore, nextBullseyes);
       } else {
+        // Progress to Next Stage
+        const nextStageIdx = stageIndex + 1;
         const nextArrowNum = currentArrow + 1;
+        const nextStageDef = ARCHERY_STAGES[nextStageIdx] || ARCHERY_STAGES[ARCHERY_STAGES.length - 1];
+
+        setStageIndex(nextStageIdx);
         setCurrentArrow(nextArrowNum);
-        const nextConditions = getRoundConditions(nextArrowNum);
-        setTargetDistance(nextConditions.distance);
-        setWind(nextConditions.wind);
-        setPullPower(0);
-        setStatus('aiming');
+        setDrawPower(0);
         setLastPopup(null);
+
+        // Show Next Stage Transition Banner
+        setTransitionData({
+          stageNum: nextStageDef.stageNumber,
+          title: nextStageDef.title,
+          description: nextStageDef.description,
+          distance: nextStageDef.targetDistance,
+        });
+        setStatus('stage_transition');
+
+        setTimeout(() => {
+          setTransitionData(null);
+          setStatus('aiming');
+        }, 1100);
       }
-    }, 1500);
+    }, 1300);
   };
 
-  /**
-   * Main Visual Canvas Render Loop
-   */
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    let isRunning = true;
-
-    const render = () => {
-      if (!isRunning) return;
-
-      // Clear Canvas
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      // 1. Highland Archery Range Background
-      const skyGrad = ctx.createLinearGradient(0, 0, 0, 240);
-      skyGrad.addColorStop(0, '#05234A');
-      skyGrad.addColorStop(0.7, '#0B3B70');
-      skyGrad.addColorStop(1, '#70C922');
-      ctx.fillStyle = skyGrad;
-      ctx.fillRect(0, 0, canvas.width, 240);
-
-      // Green Grass Range Field
-      const fieldGrad = ctx.createLinearGradient(0, 240, 0, canvas.height);
-      fieldGrad.addColorStop(0, '#365314');
-      fieldGrad.addColorStop(0.3, '#4d7c0f');
-      fieldGrad.addColorStop(1, '#15803d');
-      ctx.fillStyle = fieldGrad;
-      ctx.fillRect(0, 240, canvas.width, canvas.height - 240);
-
-      // 2. Target Stand & Board
-      const targetRadius = Math.max(28, 70 - (targetDistance - 20) * 0.65);
-      const targetShiftX = currentArrow >= 7 ? Math.sin(targetMotionPhase) * 25 : 0;
-      const targetX = 220 + targetShiftX;
-      const targetY = 160;
-
-      // Stand Legs
-      ctx.strokeStyle = '#78350f';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.moveTo(targetX - targetRadius * 0.8, targetY + targetRadius * 0.8);
-      ctx.lineTo(targetX - targetRadius * 1.2, targetY + targetRadius * 2.2);
-      ctx.moveTo(targetX + targetRadius * 0.8, targetY + targetRadius * 0.8);
-      ctx.lineTo(targetX + targetRadius * 1.2, targetY + targetRadius * 2.2);
-      ctx.moveTo(targetX, targetY);
-      ctx.lineTo(targetX, targetY + targetRadius * 2.4);
-      ctx.stroke();
-
-      // Target Board Wobble on hit
-      ctx.save();
-      ctx.translate(targetX, targetY);
-      if (targetWobbleRef.current > 0) {
-        ctx.rotate(Math.sin(Date.now() * 0.05) * (targetWobbleRef.current * 0.015));
-        targetWobbleRef.current = Math.max(0, targetWobbleRef.current - 0.4);
-      }
-
-      // Draw Concentric Archery Target Rings
-      const rings = [
-        { r: 1.0, color: '#ffffff', border: '#cbd5e1' }, // White (1-2)
-        { r: 0.85, color: '#0f172a', border: '#334155' }, // Black (3-4)
-        { r: 0.68, color: '#0284c7', border: '#0369a1' }, // Blue (5-6)
-        { r: 0.45, color: '#dc2626', border: '#b91c1c' }, // Red (7-8)
-        { r: 0.22, color: '#fbbf24', border: '#d97706' }, // Gold (9-10)
-        { r: 0.1, color: '#f59e0b', border: '#b45309' }, // X-Bullseye
-      ];
-
-      rings.forEach((ring) => {
-        ctx.fillStyle = ring.color;
-        ctx.beginPath();
-        ctx.arc(0, 0, targetRadius * ring.r, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = ring.border;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      });
-
-      // Target Center Crosshair
-      ctx.strokeStyle = '#78350f';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(-4, 0);
-      ctx.lineTo(4, 0);
-      ctx.moveTo(0, -4);
-      ctx.lineTo(0, 4);
-      ctx.stroke();
-
-      // Embedded Arrows from previous hits
-      embeddedArrowsRef.current.forEach((arrow) => {
-        ctx.save();
-        ctx.translate(arrow.x, arrow.y);
-        ctx.rotate(arrow.angle);
-
-        // Arrow Nock & Feathers sticking out
-        ctx.fillStyle = '#e2e8f0';
-        ctx.fillRect(-2, -2, 4, 16);
-        ctx.fillStyle = '#ef4444';
-        ctx.beginPath();
-        ctx.moveTo(-4, 14);
-        ctx.lineTo(0, 8);
-        ctx.lineTo(4, 14);
-        ctx.fill();
-
-        ctx.restore();
-      });
-
-      ctx.restore(); // restore target transform
-
-      // 3. Trajectory Preview Arc (During aiming pull)
-      if (isPulling && pullPower > 0.25) {
-        ctx.strokeStyle = 'rgba(112, 201, 34, 0.7)';
-        ctx.lineWidth = 2.5;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-
-        const previewStart = { x: 220, y: 390 };
-        ctx.moveTo(previewStart.x, previewStart.y);
-
-        // Calculate dotted arc preview
-        for (let t = 0.1; t <= 0.65; t += 0.08) {
-          const px = 220 + aimAngle * 280 * t;
-          const py = 390 - t * 240 + Math.pow(t, 2) * (targetDistance * 1.5);
-          ctx.lineTo(px, py);
-        }
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-
-      // 4. Flying Arrow & Speed Trail
-      const flight = flightStateRef.current;
-      if (status === 'flying' && flight.active) {
-        // Draw Trail
-        flight.trail.forEach((p) => {
-          ctx.fillStyle = `rgba(112, 201, 34, ${p.alpha * 0.5})`;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, Math.max(1, (1 - p.z) * 3), 0, Math.PI * 2);
-          ctx.fill();
-        });
-
-        // Draw Arrow
-        ctx.save();
-        ctx.translate(flight.currentX, flight.currentY);
-        ctx.scale(1 - flight.currentZ * 0.6, 1 - flight.currentZ * 0.6); // Shrinks as it flies away
-
-        // Arrow Shaft
-        ctx.strokeStyle = '#e2e8f0';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(0, -18);
-        ctx.lineTo(0, 18);
-        ctx.stroke();
-
-        // Arrow Tip (Gold)
-        ctx.fillStyle = '#f59e0b';
-        ctx.beginPath();
-        ctx.moveTo(0, -22);
-        ctx.lineTo(-4, -14);
-        ctx.lineTo(4, -14);
-        ctx.fill();
-
-        // Feathers (Red)
-        ctx.fillStyle = '#ef4444';
-        ctx.beginPath();
-        ctx.moveTo(0, 14);
-        ctx.lineTo(-5, 20);
-        ctx.lineTo(5, 20);
-        ctx.fill();
-
-        ctx.restore();
-      }
-
-      // 5. Archer Bow Station & Riser (At bottom)
-      ctx.save();
-      ctx.translate(220, 420);
-
-      // Bow Limb Curve
-      ctx.strokeStyle = '#0B3B70';
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.arc(0, -10, 60, Math.PI * 0.75, Math.PI * 0.25, true);
-      ctx.stroke();
-
-      // Bowstring
-      ctx.strokeStyle = isPulling ? '#70C922' : '#cbd5e1';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      const stringPullY = isPulling ? pullPower * 45 : 0;
-      ctx.moveTo(-42, -52);
-      ctx.lineTo(aimAngle * 30, -52 + stringPullY);
-      ctx.lineTo(42, -52);
-      ctx.stroke();
-
-      ctx.restore();
-
-      // Update target oscillation phase
-      setTargetMotionPhase((p) => p + 0.04);
-
-      flightRafRef.current = requestAnimationFrame(render);
-    };
-
-    flightRafRef.current = requestAnimationFrame(render);
-
-    return () => {
-      isRunning = false;
-      if (flightRafRef.current) cancelAnimationFrame(flightRafRef.current);
-    };
-  }, [status, isPulling, pullPower, aimAngle, targetDistance, currentArrow]);
-
-  // Accuracy calculation
-  const totalPossible = shotHistory.length * 100;
-  const accuracyPercent = totalPossible > 0 ? Math.round((totalScore / totalPossible) * 100) : 100;
+  const accuracy =
+    shotHistory.length > 0
+      ? Math.round(
+          (shotHistory.reduce((acc, s) => acc + (s.ring !== 'MISS' ? 1 : 0), 0) /
+            shotHistory.length) *
+            100
+        )
+      : 100;
 
   return (
-    <div className="relative w-full max-w-md mx-auto flex flex-col items-center select-none bg-[#020d1c] rounded-3xl overflow-hidden border-2 border-[#0B3B70] shadow-2xl min-h-[620px]">
+    <div className="relative w-full max-w-md mx-auto flex flex-col items-center select-none bg-[#071B2D] rounded-3xl overflow-hidden border-2 border-[#0B3B70] shadow-2xl min-h-[640px] text-white font-sans">
       
-      {/* 1. TOP HEADER HUD */}
-      <div className="w-full bg-gradient-to-r from-[#0B3B70] via-[#05234A] to-[#0B3B70] px-4 py-2.5 border-b border-[#0B3B70] flex items-center justify-between z-20">
+      {/* =========================================================================
+          1. TOP HUD (Score / 400, Stage, Distance, Wind, Accuracy, Controls)
+         ========================================================================= */}
+      <div className="w-full bg-gradient-to-r from-[#071B2D] via-[#0B3B70] to-[#071B2D] px-4 py-2.5 border-b border-[#0B3B70]/80 flex items-center justify-between z-20 shadow-md">
         <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-[#70C922] to-[#0B3B70] flex items-center justify-center text-slate-950 font-black shadow-md">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-[#0A7C45] to-[#00C853] flex items-center justify-center text-white font-black shadow-[0_0_12px_rgba(0,200,83,0.4)]">
             <Target className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-white font-extrabold text-sm tracking-wide flex items-center gap-1.5">
-              <span>Archery Strike</span>
+            <div className="text-white font-black text-sm tracking-wide flex items-center gap-1.5">
+              <span>Archery Strike 3D</span>
+              <span className="text-[10px] px-1.5 py-0.2 rounded-md bg-[#FFD54F]/20 text-[#FFD54F] font-mono font-bold border border-[#FFD54F]/40">
+                PRO
+              </span>
             </div>
-            <div className="text-[10px] text-slate-300 font-medium">
-              Target Distance: {targetDistance}m
+            <div className="text-[10px] text-slate-300 font-semibold flex items-center gap-1">
+              <span>Stage {currentStage.stageNumber} of 10</span>
+              <span>•</span>
+              <span className="text-[#00C853] font-bold">Arrow {Math.min(10, currentArrow)}/10</span>
             </div>
           </div>
         </div>
 
-        {/* Controls */}
-        <div className="flex items-center gap-2">
+        {/* Action Controls (Mute, Pause, Exit) */}
+        <div className="flex items-center gap-1.5">
           <button
             onClick={() => setMuted(!muted)}
-            className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 transition-colors"
-            title={muted ? 'Unmute' : 'Mute'}
+            className="p-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
+            title={muted ? 'Unmute Sound' : 'Mute Sound'}
+            aria-label="Toggle Sound"
           >
             {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
           </button>
 
+          {status === 'aiming' && (
+            <button
+              onClick={() => {
+                setStatus('paused');
+              }}
+              className="p-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors cursor-pointer"
+              title="Pause Match"
+              aria-label="Pause Game"
+            >
+              <Pause className="w-3.5 h-3.5" />
+            </button>
+          )}
+
           <button
             onClick={onExit}
-            className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-rose-500/30 text-slate-300 hover:text-rose-300 transition-colors cursor-pointer"
+            className="p-1.5 rounded-xl bg-slate-800/80 hover:bg-rose-500/30 text-slate-300 hover:text-rose-300 transition-colors cursor-pointer"
             title="Exit Game"
+            aria-label="Exit Game"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      {/* 2. STATS BAR & WIND INDICATOR */}
-      {status !== 'menu' && status !== 'completed' && (
-        <div className="w-full bg-[#05234A]/90 border-b border-[#0B3B70] px-4 py-2 grid grid-cols-4 gap-2 text-center text-xs z-20">
-          {/* Arrow Counter */}
-          <div className="bg-slate-900/70 rounded-xl py-1 px-1 border border-slate-800">
-            <div className="text-[8px] text-slate-400 uppercase font-semibold">Arrow</div>
-            <div className="text-white font-black font-mono text-xs">{currentArrow} / 10</div>
-          </div>
-
-          {/* Score */}
-          <div className="bg-slate-900/70 rounded-xl py-1 px-1 border border-slate-800">
-            <div className="text-[8px] text-[#70C922] uppercase font-semibold">Score</div>
-            <div className="text-[#70C922] font-black font-mono text-xs">{totalScore}</div>
-          </div>
-
-          {/* Accuracy */}
-          <div className="bg-slate-900/70 rounded-xl py-1 px-1 border border-slate-800">
-            <div className="text-[8px] text-cyan-400 uppercase font-semibold">Accuracy</div>
-            <div className="text-cyan-300 font-black font-mono text-xs">{accuracyPercent}%</div>
-          </div>
-
-          {/* Real-time Wind Gauge */}
-          <div className="bg-slate-900/70 rounded-xl py-1 px-1 border border-slate-800 flex flex-col items-center justify-center">
-            <div className="text-[8px] text-amber-400 uppercase font-semibold flex items-center gap-0.5">
-              <Wind className="w-2.5 h-2.5" />
-              <span>Wind</span>
-            </div>
-            <div className="flex items-center gap-1 font-mono font-bold text-amber-300 text-[11px]">
-              <span>{wind.speed}m/s</span>
-              <div
-                className="w-3 h-3 flex items-center justify-center transition-transform"
-                style={{ transform: `rotate(${wind.directionDegrees}deg)` }}
-              >
-                ↑
+      {/* =========================================================================
+          2. LIVE TOURNAMENT STATS RIBBON (Score Capped at 400, Wind, Distance)
+         ========================================================================= */}
+      {(status === 'aiming' || status === 'flying' || status === 'impact' || status === 'stage_transition') && (
+        <div className="w-full bg-[#071B2D]/95 border-b border-[#0B3B70]/70 px-3.5 py-1.5 flex flex-col gap-1.5 z-20 backdrop-blur-sm">
+          <div className="grid grid-cols-4 gap-1.5 text-center text-xs">
+            
+            {/* Live Score / 400 */}
+            <div className="bg-[#051421] rounded-xl py-1 px-1.5 border border-[#FFD54F]/30 shadow-inner">
+              <div className="text-[8.5px] text-slate-400 uppercase font-semibold">Tournament Score</div>
+              <div className="text-[#FFD54F] font-black font-mono text-sm leading-tight flex items-baseline justify-center gap-0.5">
+                <span>{totalScore}</span>
+                <span className="text-[9px] text-slate-400 font-normal">/ 400</span>
               </div>
             </div>
+
+            {/* Target Distance */}
+            <div className="bg-[#051421] rounded-xl py-1 px-1.5 border border-[#00C853]/30 shadow-inner">
+              <div className="text-[8.5px] text-slate-400 uppercase font-semibold">Distance</div>
+              <div className="text-[#00C853] font-black font-mono text-sm leading-tight">
+                {currentStage.targetDistance}m
+              </div>
+            </div>
+
+            {/* Accuracy */}
+            <div className="bg-[#051421] rounded-xl py-1 px-1.5 border border-cyan-500/30 shadow-inner">
+              <div className="text-[8.5px] text-slate-400 uppercase font-semibold">Accuracy</div>
+              <div className="text-cyan-400 font-black font-mono text-sm leading-tight">
+                {accuracy}%
+              </div>
+            </div>
+
+            {/* Dynamic Crosswind Speed & Direction */}
+            <div className="bg-[#051421] rounded-xl py-1 px-1.5 border border-amber-500/30 shadow-inner flex flex-col items-center">
+              <div className="text-[8.5px] text-amber-400 uppercase font-semibold flex items-center gap-0.5">
+                <Wind className="w-2.5 h-2.5" />
+                <span>Wind</span>
+              </div>
+              <div className="text-amber-300 font-black font-mono text-xs leading-tight flex items-center gap-1">
+                <span>{currentStage.wind.speed.toFixed(1)}m/s</span>
+                <span
+                  className="inline-block font-bold text-amber-400 text-[10px] transition-transform"
+                  style={{ transform: `rotate(${currentStage.wind.directionDegrees}deg)` }}
+                >
+                  ↑
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* 10-Arrow Tournament Progress Meter */}
+          <div className="w-full flex items-center justify-between px-1 pt-0.5">
+            {Array.from({ length: 10 }).map((_, idx) => {
+              const shot = shotHistory[idx];
+              const isCurrent = idx === currentArrow - 1;
+              const isPast = idx < currentArrow - 1;
+
+              return (
+                <div
+                  key={idx}
+                  className={`w-3.5 h-3.5 rounded-full flex items-center justify-center text-[7.5px] font-black font-mono transition-all ${
+                    isPast
+                      ? shot?.ring === 'BULLSEYE'
+                        ? 'bg-[#FFD54F] text-slate-950 shadow-[0_0_8px_#FFD54F]'
+                        : shot?.ring !== 'MISS'
+                        ? 'bg-[#00C853] text-slate-950 shadow-[0_0_6px_#00C853]'
+                        : 'bg-rose-500 text-white'
+                      : isCurrent
+                      ? 'bg-cyan-400 text-slate-950 scale-125 ring-2 ring-white shadow-[0_0_8px_#22d3ee]'
+                      : 'bg-slate-800 text-slate-500 border border-slate-700'
+                  }`}
+                  title={`Shot ${idx + 1}`}
+                >
+                  {idx + 1}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
       {/* =========================================================================
-          VIEW ROUTING
+          3. REAL 3D FIRST-PERSON WEBGL CANVAS VIEWPORT
          ========================================================================= */}
+      <div
+        ref={containerRef}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        className="relative w-full flex-1 flex flex-col justify-between overflow-hidden touch-none select-none min-h-[440px] cursor-crosshair"
+      >
+        {/* Draw Tension Sight Reticle overlay during active aiming */}
+        {status === 'aiming' && drawPower > 0.05 && (
+          <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+            {/* Circular Sight Housing */}
+            <div
+              className="relative rounded-full border-2 border-[#00C853]/60 flex items-center justify-center transition-transform"
+              style={{
+                width: `${Math.max(38, 70 - drawPower * 26)}px`,
+                height: `${Math.max(38, 70 - drawPower * 26)}px`,
+                boxShadow: `0 0 ${12 + drawPower * 14}px rgba(0, 200, 83, ${0.4 + drawPower * 0.4})`,
+              }}
+            >
+              {/* Precision Crosshair Lines */}
+              <div className="absolute w-full h-[1.5px] bg-[#00C853]/70" />
+              <div className="absolute h-full w-[1.5px] bg-[#00C853]/70" />
+              <div className="w-2 h-2 rounded-full bg-[#FFD54F] shadow-[0_0_6px_#FFD54F]" />
+            </div>
 
-      {/* 3. MENU SCREEN */}
+            {/* Draw Power Bar Indicator */}
+            <div className="absolute bottom-16 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1">
+              <div className="text-[10px] font-mono font-black text-[#00C853] uppercase tracking-wider">
+                Draw Power {Math.round(drawPower * 100)}%
+              </div>
+              <div className="w-32 h-2 bg-slate-900/80 rounded-full overflow-hidden border border-[#00C853]/40">
+                <div
+                  className="h-full bg-gradient-to-r from-[#00C853] via-[#FFD54F] to-amber-500 transition-all"
+                  style={{ width: `${drawPower * 100}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Aiming Drag Instruction Hint (Fades out when aiming) */}
+        {status === 'aiming' && !isAiming && (
+          <div className="absolute bottom-5 left-1/2 -translate-x-1/2 px-4 py-2 rounded-2xl bg-[#071B2D]/90 border border-[#00C853]/60 text-white text-xs font-bold pointer-events-none flex items-center gap-2 shadow-2xl animate-bounce">
+            <Crosshair className="w-4 h-4 text-[#00C853]" />
+            <span>Drag screen down to pull bow & aim • Release to shoot</span>
+          </div>
+        )}
+
+        {/* Real-time Hit Impact Floating Feedback Banner */}
+        {lastPopup && (
+          <div className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center pointer-events-none animate-in zoom-in-75 duration-200 z-30">
+            <div
+              className={`px-5 py-2 rounded-2xl font-black font-mono text-base sm:text-lg tracking-wider border-2 shadow-2xl flex items-center gap-1.5 ${
+                lastPopup.ring === 'BULLSEYE'
+                  ? 'bg-[#FFD54F] text-slate-950 border-white shadow-[0_0_30px_#FFD54F]'
+                  : lastPopup.ring !== 'MISS'
+                  ? 'bg-[#00C853] text-slate-950 border-white shadow-[0_0_24px_#00C853]'
+                  : 'bg-rose-600 text-white border-rose-300 shadow-[0_0_20px_#f43f5e]'
+              }`}
+            >
+              {lastPopup.ring === 'BULLSEYE' && <Sparkles className="w-5 h-5 fill-current" />}
+              <span>{lastPopup.text}</span>
+            </div>
+            {lastPopup.points > 0 && (
+              <span className="text-base font-black text-[#FFD54F] font-mono drop-shadow-[0_2px_8px_rgba(0,0,0,0.9)] mt-1.5">
+                +{lastPopup.points} PTS
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Stage Transition Announcement Banner */}
+        {status === 'stage_transition' && transitionData && (
+          <div className="absolute inset-0 z-30 bg-[#071B2D]/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-in fade-in duration-300">
+            <div className="px-3.5 py-1 rounded-full bg-[#00C853]/20 border border-[#00C853]/50 text-[#00C853] text-xs font-black uppercase tracking-wider mb-2">
+              Stage {transitionData.stageNum} of 10
+            </div>
+            <h3 className="text-2xl font-black text-white mb-1 tracking-tight">
+              {transitionData.title}
+            </h3>
+            <p className="text-xs text-slate-300 max-w-xs mb-3">
+              {transitionData.description}
+            </p>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-slate-900/80 border border-slate-700 text-xs font-mono text-[#FFD54F]">
+              <Target className="w-3.5 h-3.5" />
+              <span>Target Distance: {transitionData.distance}m</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* =========================================================================
+          4. MENU SCREEN (Tournament Overview & High Score)
+         ========================================================================= */}
       {status === 'menu' && (
-        <div className="w-full flex-1 flex flex-col items-center justify-between p-5 text-center animate-in fade-in overflow-y-auto max-h-[540px]">
+        <div className="absolute inset-0 z-40 bg-gradient-to-b from-[#071B2D] via-[#0B3B70] to-[#04101c] flex flex-col items-center justify-between p-6 text-center animate-in fade-in overflow-y-auto">
           <div>
-            <div className="relative mb-3 mt-2 inline-block">
-              <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-[#0B3B70] via-[#05234A] to-[#70C922] p-1 shadow-[0_0_25px_rgba(112,201,34,0.4)]">
-                <div className="w-full h-full bg-[#020d1c] rounded-[22px] flex items-center justify-center">
-                  <Target className="w-10 h-10 text-[#70C922]" />
+            <div className="relative mb-3 mt-3 inline-block">
+              <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-[#0B3B70] via-[#0A7C45] to-[#00C853] p-1 shadow-[0_0_30px_rgba(0,200,83,0.5)]">
+                <div className="w-full h-full bg-[#071B2D] rounded-[22px] flex items-center justify-center">
+                  <Target className="w-10 h-10 text-[#00C853]" />
                 </div>
               </div>
             </div>
 
-            <h2 className="text-2xl font-black text-white tracking-tight mb-1">
-              ARCHERY STRIKE
+            <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight mb-1">
+              ARCHERY STRIKE 3D
             </h2>
-            <p className="text-xs text-slate-300 max-w-xs mb-4">
-              Draw your bow, factor in crosswinds, and hit precision 10-ring bullseyes!
+            <p className="text-xs text-slate-300 max-w-xs mb-5">
+              10-Stage Precision Archery Championship. Master ballistic trajectory, crosswinds, and kinetic targets.
             </p>
           </div>
 
-          {/* Record Matrix */}
-          <div className="w-full grid grid-cols-2 gap-2 mb-4 text-left">
-            <div className="bg-slate-900/80 rounded-2xl p-3 border border-slate-800">
-              <div className="text-[10px] text-slate-400 uppercase font-semibold">Best Session</div>
-              <div className="text-[#70C922] font-black font-mono text-lg">{bestScore} / 1000</div>
+          {/* Record Stats Matrix */}
+          <div className="w-full max-w-xs grid grid-cols-2 gap-2.5 mb-6 text-left">
+            <div className="bg-[#051421]/90 rounded-2xl p-3.5 border border-[#FFD54F]/30 shadow-inner">
+              <div className="text-[9.5px] text-slate-400 uppercase font-semibold">Tournament Record</div>
+              <div className="text-[#FFD54F] font-black font-mono text-xl">{bestScore} / 400</div>
             </div>
 
-            <div className="bg-slate-900/80 rounded-2xl p-3 border border-slate-800">
-              <div className="text-[10px] text-slate-400 uppercase font-semibold">Session Length</div>
-              <div className="text-white font-black font-mono text-lg">10 Arrows</div>
-            </div>
-          </div>
-
-          {/* Scoring Chart */}
-          <div className="w-full bg-slate-900/70 p-3 rounded-2xl border border-slate-800 mb-4 text-left">
-            <div className="text-[11px] font-bold text-slate-300 uppercase mb-2">Target Scoring Chart</div>
-            <div className="grid grid-cols-3 gap-1.5 text-center text-xs font-mono">
-              <div className="bg-amber-500/20 text-amber-300 p-1.5 rounded-xl border border-amber-500/40">
-                <div className="text-[9px] uppercase font-bold">Bullseye</div>
-                <div className="font-black">100 Pts</div>
-              </div>
-              <div className="bg-red-500/20 text-red-300 p-1.5 rounded-xl border border-red-500/40">
-                <div className="text-[9px] uppercase font-bold">Red Ring</div>
-                <div className="font-black">70-80 Pts</div>
-              </div>
-              <div className="bg-blue-500/20 text-blue-300 p-1.5 rounded-xl border border-blue-500/40">
-                <div className="text-[9px] uppercase font-bold">Blue Ring</div>
-                <div className="font-black">50-60 Pts</div>
-              </div>
+            <div className="bg-[#051421]/90 rounded-2xl p-3.5 border border-[#00C853]/30 shadow-inner">
+              <div className="text-[9.5px] text-slate-400 uppercase font-semibold">Stages Format</div>
+              <div className="text-white font-black font-mono text-sm">10 Stages • 400 Max</div>
             </div>
           </div>
 
-          {/* Start Button */}
-          <button
-            onClick={handleStartGame}
-            className="w-full py-3.5 rounded-2xl bg-[#70C922] hover:bg-[#5ea81b] text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-xl transition-transform active:scale-95 cursor-pointer"
-          >
-            <Play className="w-4 h-4 fill-current" />
-            <span>Enter Archery Range</span>
-          </button>
+          {/* Start Tournament CTA */}
+          <div className="w-full max-w-xs space-y-2.5">
+            <button
+              onClick={handleStartTournament}
+              className="w-full py-4 rounded-2xl bg-[#00C853] hover:bg-[#00b047] text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-[0_0_24px_rgba(0,200,83,0.45)] transition-transform active:scale-95 cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>START 10-STAGE MATCH</span>
+            </button>
+          </div>
         </div>
       )}
 
-      {/* 4. ACTIVE RANGE PLAY AREA & TOUCH DRAG AIM ZONE */}
-      {(status === 'aiming' || status === 'flying' || status === 'impact') && (
-        <div
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          className="relative w-full flex-1 flex flex-col justify-between overflow-hidden bg-slate-950 min-h-[460px] cursor-crosshair touch-none select-none"
-        >
-          {/* HTML5 Canvas */}
-          <canvas
-            ref={canvasRef}
-            width={440}
-            height={440}
-            className="w-full h-[440px] block bg-[#020d1c]"
-          />
+      {/* =========================================================================
+          5. PAUSE OVERLAY
+         ========================================================================= */}
+      {status === 'paused' && (
+        <div className="absolute inset-0 z-50 bg-[#071B2D]/90 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center animate-in fade-in">
+          <div className="w-16 h-16 rounded-3xl bg-[#0B3B70] border-2 border-[#00C853] flex items-center justify-center text-[#00C853] mb-4 shadow-xl">
+            <Pause className="w-8 h-8" />
+          </div>
+          <h3 className="text-2xl font-black text-white mb-1">Match Paused</h3>
+          <p className="text-xs text-slate-300 mb-6">
+            Stage {currentStage.stageNumber}/10 • Score: {totalScore} / 400
+          </p>
 
-          {/* Aim Guidance Indicator */}
-          {status === 'aiming' && !isPulling && (
-            <div className="absolute inset-x-0 bottom-14 flex justify-center pointer-events-none">
-              <div className="px-4 py-1.5 rounded-full bg-slate-900/80 backdrop-blur-sm border border-slate-700 text-slate-300 text-xs font-semibold animate-pulse flex items-center gap-1.5">
-                <Crosshair className="w-3.5 h-3.5 text-[#70C922]" />
-                <span>Drag back on the bow & release to loose arrow</span>
-              </div>
-            </div>
-          )}
+          <div className="w-full max-w-xs space-y-3">
+            <button
+              onClick={() => setStatus('aiming')}
+              className="w-full py-3.5 rounded-2xl bg-[#00C853] hover:bg-[#00b047] text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95 cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>Resume Match</span>
+            </button>
 
-          {/* Power Meter Overlay during pull */}
-          {isPulling && (
-            <div className="absolute top-4 left-4 right-4 flex items-center gap-2 bg-slate-900/80 px-3 py-1.5 rounded-2xl border border-slate-700 pointer-events-none">
-              <span className="text-[10px] uppercase font-bold text-slate-300">Draw Power</span>
-              <div className="flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-yellow-400 via-[#70C922] to-emerald-400 transition-all duration-75"
-                  style={{ width: `${pullPower * 100}%` }}
-                />
-              </div>
-              <span className="text-xs font-mono font-black text-white">{Math.round(pullPower * 100)}%</span>
-            </div>
-          )}
+            <button
+              onClick={handleStartTournament}
+              className="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Restart Match</span>
+            </button>
 
-          {/* Shot Impact Popup Notification */}
-          {lastPopup && (
-            <div className="absolute inset-x-0 top-24 flex justify-center pointer-events-none z-30 animate-in zoom-in-75">
-              <div
-                className={`px-4 py-2 rounded-2xl font-mono font-black text-sm shadow-2xl border ${
-                  lastPopup.type === 'BULLSEYE'
-                    ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-[0_0_20px_rgba(251,191,36,0.6)]'
-                    : lastPopup.type === 'MISS'
-                    ? 'bg-rose-500/90 text-white border-rose-400'
-                    : 'bg-[#70C922] text-slate-950 border-[#70C922]'
-                }`}
-              >
-                {lastPopup.text} {lastPopup.score > 0 ? `+${lastPopup.score}` : ''}
-              </div>
-            </div>
-          )}
+            <button
+              onClick={onExit}
+              className="w-full py-2 text-xs text-slate-400 hover:text-white font-semibold transition-colors cursor-pointer"
+            >
+              Exit to Games Hub
+            </button>
+          </div>
         </div>
       )}
 
-      {/* 5. FINAL RESULTS SCREEN */}
-      {status === 'completed' && (
-        <div className="absolute inset-0 z-40 bg-gradient-to-b from-[#0B3B70] via-[#05234A] to-[#020d1c] flex flex-col items-center justify-between p-6 text-center animate-in zoom-in-95 overflow-y-auto">
-          <div>
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider mb-2 border bg-[#70C922]/20 border-[#70C922]/50 text-[#70C922]">
-              <Award className="w-4 h-4" />
-              <span>Session Completed!</span>
+      {/* =========================================================================
+          6. TOURNAMENT RESULTS BREAKDOWN (STRICTLY CAPPED AT 400 PTS)
+         ========================================================================= */}
+      {status === 'results' && (
+        <div className="absolute inset-0 z-50 bg-gradient-to-b from-[#071B2D] via-[#0B3B70] to-[#04101c] flex flex-col items-center justify-center p-6 text-center animate-in zoom-in-95 overflow-y-auto">
+          
+          <div className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-[#00C853]/20 border border-[#00C853]/50 text-[#00C853] text-xs font-black uppercase tracking-wider mb-2">
+            <Award className="w-4 h-4" />
+            <span>10-Stage Tournament Complete</span>
+          </div>
+
+          {totalScore >= bestScore && totalScore > 0 && (
+            <div className="mb-2 px-3 py-1 rounded-xl bg-amber-500/20 border border-amber-500/50 text-amber-300 font-black text-xs flex items-center gap-1.5 animate-pulse">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>NEW PERSONAL HIGH SCORE!</span>
+            </div>
+          )}
+
+          {/* Final Tournament Score (Capped strictly at 400) */}
+          <div className="text-4xl sm:text-5xl font-black text-white font-mono tracking-tight mb-1 flex items-baseline justify-center gap-1">
+            <span className="text-[#FFD54F] drop-shadow-[0_0_20px_rgba(255,213,79,0.5)]">
+              {Math.min(400, totalScore)}
+            </span>
+            <span className="text-xl text-slate-400 font-normal">/ 400 PTS</span>
+          </div>
+          <div className="text-xs text-slate-300 uppercase tracking-widest font-semibold mb-5">
+            Final Certified Tournament Result
+          </div>
+
+          {/* Performance Breakdown Matrix */}
+          <div className="w-full max-w-xs grid grid-cols-2 gap-2.5 mb-6 text-left">
+            <div className="bg-[#051421]/90 rounded-2xl p-3 border border-slate-800 shadow-inner">
+              <div className="text-[9.5px] text-slate-400 uppercase font-semibold">Accuracy</div>
+              <div className="text-cyan-400 font-black font-mono text-base">{accuracy}%</div>
             </div>
 
-            {totalScore >= bestScore && totalScore > 0 && (
-              <div className="mb-2 px-3 py-1 rounded-xl bg-amber-500/20 border border-amber-500/50 text-amber-300 font-black text-xs flex items-center gap-1.5 animate-pulse">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>NEW SESSION RECORD!</span>
-              </div>
-            )}
-
-            {/* Total Score */}
-            <div className="text-5xl font-black text-white font-mono tracking-tight mb-1">
-              {totalScore}
-            </div>
-            <div className="text-xs text-slate-300 uppercase tracking-widest font-semibold mb-4">
-              Total Score (Out of 1000)
+            <div className="bg-[#051421]/90 rounded-2xl p-3 border border-slate-800 shadow-inner">
+              <div className="text-[9.5px] text-slate-400 uppercase font-semibold">Bullseyes</div>
+              <div className="text-[#FFD54F] font-black font-mono text-base">{bullseyeCount} / 10</div>
             </div>
 
-            {/* Stats Breakdown */}
-            <div className="w-full max-w-xs grid grid-cols-2 gap-2 mb-4 text-left">
-              <div className="bg-slate-900/80 rounded-2xl p-2.5 border border-slate-800">
-                <div className="text-[9px] text-cyan-400 uppercase font-bold">Accuracy</div>
-                <div className="text-cyan-300 font-black font-mono text-base">{accuracyPercent}%</div>
-              </div>
-
-              <div className="bg-slate-900/80 rounded-2xl p-2.5 border border-slate-800">
-                <div className="text-[9px] text-amber-400 uppercase font-bold">Bullseyes (10s)</div>
-                <div className="text-amber-300 font-black font-mono text-base">{bullseyeCount}</div>
-              </div>
+            <div className="bg-[#051421]/90 rounded-2xl p-3 border border-slate-800 shadow-inner">
+              <div className="text-[9.5px] text-slate-400 uppercase font-semibold">High Score</div>
+              <div className="text-[#00C853] font-black font-mono text-base">{bestScore} pts</div>
             </div>
 
-            {/* 10-Arrow Score Card Matrix */}
-            <div className="w-full max-w-xs bg-slate-900/80 p-2.5 rounded-2xl border border-slate-800 mb-4">
-              <div className="text-[10px] text-slate-400 uppercase font-bold mb-1.5 text-left">
-                Shot Log (10 Arrows)
-              </div>
-              <div className="grid grid-cols-5 gap-1.5 text-center text-xs font-mono">
-                {shotHistory.map((s, idx) => (
-                  <div
-                    key={idx}
-                    className={`p-1 rounded-lg border font-bold ${
-                      s.ring === 'BULLSEYE'
-                        ? 'bg-amber-400/20 text-amber-300 border-amber-400/50'
-                        : s.ring === 'MISS'
-                        ? 'bg-rose-500/20 text-rose-400 border-rose-500/30'
-                        : 'bg-slate-800 text-slate-200 border-slate-700'
-                    }`}
-                  >
-                    <div className="text-[8px] text-slate-400">#{idx + 1}</div>
-                    <div>{s.score}</div>
-                  </div>
-                ))}
+            <div className="bg-[#051421]/90 rounded-2xl p-3 border border-slate-800 shadow-inner">
+              <div className="text-[9.5px] text-slate-400 uppercase font-semibold">Tournament Rank</div>
+              <div className="text-amber-300 font-black font-mono text-xs">
+                {totalScore >= 380
+                  ? 'Grand Master Bowman'
+                  : totalScore >= 320
+                  ? 'Master Marksman'
+                  : totalScore >= 240
+                  ? 'Senior Archer'
+                  : totalScore >= 150
+                  ? 'Bowman Specialist'
+                  : 'Novice Archer'}
               </div>
             </div>
           </div>
 
           {/* Action Buttons */}
-          <div className="w-full max-w-xs space-y-2">
+          <div className="w-full max-w-xs space-y-2.5">
             <button
-              onClick={handleStartGame}
-              className="w-full py-3.5 rounded-2xl bg-[#70C922] hover:bg-[#5ea81b] text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-xl transition-transform active:scale-95 cursor-pointer"
+              onClick={handleStartTournament}
+              className="w-full py-3.5 rounded-2xl bg-[#00C853] hover:bg-[#00b047] text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-xl transition-transform active:scale-95 cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Shoot Again</span>
+              <span>PLAY AGAIN</span>
             </button>
 
             <button
               onClick={onExit}
-              className="w-full py-2 text-xs text-slate-400 hover:text-white font-semibold cursor-pointer"
+              className="w-full py-2 text-xs text-slate-400 hover:text-white font-semibold transition-colors cursor-pointer"
             >
               Back to Games Portal
             </button>

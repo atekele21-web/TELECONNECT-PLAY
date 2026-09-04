@@ -1,272 +1,432 @@
 /**
- * HILL RIDER - Original 2D Physics Hill-Climb Driving Game
+ * Hill Climb 3D - Production 3D Mountain Hill-Driving Game
+ * Fully Integrated with TelePlus Tournaments (Max 400 PTS)
  * 
- * Features:
- * - 2-wheel + chassis physics with realistic gravity, terrain slope normal reaction, wheel suspension and torque
- * - Airborne pitch torque, front/back flip detection, airtime tracking, and landing impact damping
- * - Continuous undulating highland terrain with procedural elevation, rocky ridges, and valleys
- * - Fuel depletion & Jerrycan replenishment system
- * - Collectible gold coins and large bonus medallions
- * - Stunt score multiplier engine (Air Time, Front Flip, Back Flip, Wheelie)
- * - 4-Module Upgrade System: Engine, Grip, Suspension, and Fuel Tank with real physics changes
- * - Full local persistence for coins, upgrades, and best distance records
- * - Responsive on-screen pedals (Gas / Brake) + keyboard controls (Left/Right, A/D)
- * - Dynamic 60fps HTML5 Canvas with smooth camera tracking & particle exhaust
+ * Progressive Endless Difficulty & Continuous High-Score Competition
  */
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { GameDefinition } from '../../types';
-import { VehicleUpgrades, HillRiderStorage, Collectible, StuntEvent, Particle } from './types';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import * as THREE from 'three';
 import {
-  getTerrainHeight,
-  getTerrainSlope,
-  generateTrackCollectibles,
-  getUpgradeMultipliers,
-  getUpgradeCost,
-  CHASSIS_HALF_WIDTH,
-  WHEEL_RADIUS,
-  GRAVITY,
-} from './physics';
-import { HillRiderAudio } from './audio';
-import {
-  Gauge,
-  Zap,
-  Shield,
-  Fuel,
-  Award,
   Play,
   RotateCcw,
   Volume2,
   VolumeX,
-  X,
+  Trophy,
+  Fuel,
   Coins,
-  ChevronRight,
-  TrendingUp,
-  Flame,
-  Check,
-  AlertCircle
+  Pause,
+  Award,
+  Sparkles,
+  AlertTriangle,
+  ArrowLeft,
+  Clock,
 } from 'lucide-react';
+import {
+  GameState,
+  CrashReason,
+  Collectible3D,
+  VehiclePhysics3D,
+  HillRiderStorage,
+} from './types';
+import {
+  createTerrainMesh,
+  createEnvironmentProps,
+  createMountainRange,
+  generateCollectiblesChunk,
+  createCoinMesh,
+  createFuelMesh,
+  getTerrainElevation,
+  getTerrainSlopeAt,
+  resetSplineToDailySeed,
+} from './terrain3D';
+import {
+  createVehicle3D,
+  updateVehicleMeshTransform,
+  VehicleMeshRig,
+} from './vehicle3D';
+import {
+  createInitialPhysicsState,
+  stepVehiclePhysics,
+  PhysicsControls,
+} from './physics3D';
+import { HillRiderAudio } from './audio';
 
 interface HillRiderGameProps {
-  game: GameDefinition;
-  onGameOver: (score: number, durationSeconds: number) => void;
+  onScoreSubmit?: (score: number) => void;
   onExit: () => void;
-  isAudioEnabled?: boolean;
 }
 
-const STORAGE_KEY = 'teleplay_hill_rider_data_v1';
+const STORAGE_KEY = 'teleplus_hill_climb_3d_save';
+const CHUNK_SIZE = 250;
+const TOTAL_SESSION_SECONDS = 120; // Exactly 2 Minutes (120 seconds)
 
-const DEFAULT_STORAGE: HillRiderStorage = {
-  coins: 100, // starting bonus for quick first upgrade
-  bestDistance: 0,
-  highScore: 0,
-  upgrades: {
-    engine: 1,
-    grip: 1,
-    suspension: 1,
-    fuelTank: 1,
-  },
-  totalRuns: 0,
-};
+function formatTime(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = Math.max(0, Math.floor(seconds % 60));
+  return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+}
+
+interface ActiveChunk {
+  index: number;
+  terrainGroup: THREE.Group;
+  propsGroup: THREE.Group;
+  mountainsGroup: THREE.Group;
+  itemIds: string[];
+}
 
 export const HillRiderGame: React.FC<HillRiderGameProps> = ({
-  game,
-  onGameOver,
+  onScoreSubmit,
   onExit,
-  isAudioEnabled = true,
 }) => {
-  // Navigation & Game State
-  const [gameState, setGameState] = useState<'menu' | 'garage' | 'playing' | 'game_over'>('menu');
-  const [muted, setMuted] = useState(!isAudioEnabled);
+  // Mount element for Three.js WebGL canvas
+  const mountRef = useRef<HTMLDivElement>(null);
 
-  // Persistent User Data (Coins & Upgrades)
+  // -------------------------------------------------------------
+  // Game & UI States
+  // -------------------------------------------------------------
+  const [status, setStatus] = useState<GameState>('start_screen');
+  const [countdownText, setCountdownText] = useState<string>('3');
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
+  const [crashReason, setCrashReason] = useState<CrashReason>('flipped');
+
+  // Live HUD Metrics (Updated from animation loop throttled)
+  const [distanceMeters, setDistanceMeters] = useState<number>(0);
+  const [coinsCount, setCoinsCount] = useState<number>(0);
+  const [fuelPercent, setFuelPercent] = useState<number>(100);
+  const [normalizedScore, setNormalizedScore] = useState<number>(0);
+  const [currentSpeedKmh, setCurrentSpeedKmh] = useState<number>(0);
+  const [isOverturned, setIsOverturned] = useState<boolean>(false);
+  const [isGasActive, setIsGasActive] = useState<boolean>(false);
+  const [isBrakeActive, setIsBrakeActive] = useState<boolean>(false);
+  const [timeLeft, setTimeLeft] = useState<number>(TOTAL_SESSION_SECONDS);
+
+  // Persistence (best runs, coins, total games)
   const [userData, setUserData] = useState<HillRiderStorage>(() => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) return JSON.parse(saved);
-    } catch {}
-    return DEFAULT_STORAGE;
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // ignore
+    }
+    return { coins: 0, bestDistance: 0, bestScore: 0, totalRuns: 0 };
   });
 
-  // Active Run Live Metrics
-  const [currentDistance, setCurrentDistance] = useState(0);
-  const [currentCoins, setCurrentCoins] = useState(0);
-  const [currentFuel, setCurrentFuel] = useState(100);
-  const [currentSpeed, setCurrentSpeed] = useState(0);
-  const [stuntScore, setStuntScore] = useState(0);
-  const [activeStunts, setActiveStunts] = useState<StuntEvent[]>([]);
-  const [crashReason, setCrashReason] = useState<'flipped' | 'out_of_fuel' | null>(null);
+  // -------------------------------------------------------------
+  // Engine Refs (Physics, Controls, Three.js Scene Entities)
+  // -------------------------------------------------------------
+  const controlsRef = useRef<PhysicsControls>({ gas: false, brake: false });
+  const physicsStateRef = useRef<VehiclePhysics3D>(createInitialPhysicsState());
+  const collectiblesRef = useRef<Collectible3D[]>([]);
+  const collectibleMeshesRef = useRef<Map<string, THREE.Group>>(new Map());
+  const activeChunksRef = useRef<Map<number, ActiveChunk>>(new Map());
+  const coinTemplateRef = useRef<THREE.Group | null>(null);
+  const fuelTemplateRef = useRef<THREE.Group | null>(null);
 
-  // Controls State
-  const gasPressedRef = useRef(false);
-  const brakePressedRef = useRef(false);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const vehicleRigRef = useRef<VehicleMeshRig | null>(null);
+  const animationFrameIdRef = useRef<number | null>(null);
+  const lastTimeRef = useRef<number>(performance.now());
+  const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
 
-  // Canvas & Physics Loop Refs
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const rafIdRef = useRef<number | null>(null);
-  const startTimeRef = useRef<number>(0);
-
-  // Dynamic In-Game Physics State Refs
-  const posXRef = useRef(40);
-  const posYRef = useRef(300);
-  const velXRef = useRef(0);
-  const velYRef = useRef(0);
-  const angleRef = useRef(0);
-  const angularVelRef = useRef(0);
-  const fuelRef = useRef(100);
-  const coinsCollectedRef = useRef(0);
-  const stuntScoreRef = useRef(0);
-  const airTimeRef = useRef(0);
-  const rotationAccumRef = useRef(0);
-  const wheelSpinAngleRef = useRef(0);
-  const collectiblesRef = useRef<Collectible[]>([]);
-  const particlesRef = useRef<Particle[]>([]);
-  const outOfFuelTimerRef = useRef(0);
-
-  // Audio Sync
-  useEffect(() => {
-    HillRiderAudio.setMuted(muted);
-  }, [muted]);
-
-  // Persist User Data Helper
-  const saveUserData = useCallback((updater: (prev: HillRiderStorage) => HillRiderStorage) => {
+  // Save persistent data
+  const saveUserData = useCallback((newStats: Partial<HillRiderStorage>) => {
     setUserData((prev) => {
-      const updated = updater(prev);
+      const updated = { ...prev, ...newStats };
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-      } catch {}
+      } catch {
+        // ignore
+      }
       return updated;
     });
   }, []);
 
-  /**
-   * Purchase an Upgrade
-   */
-  const handlePurchaseUpgrade = (moduleKey: keyof VehicleUpgrades) => {
-    const currentLvl = userData.upgrades[moduleKey];
-    if (currentLvl >= 10) return;
-
-    const cost = getUpgradeCost(currentLvl);
-    if (userData.coins < cost) return;
-
-    saveUserData((prev) => ({
-      ...prev,
-      coins: prev.coins - cost,
-      upgrades: {
-        ...prev.upgrades,
-        [moduleKey]: currentLvl + 1,
-      },
-    }));
-
-    HillRiderAudio.playCoinCollect();
-  };
-
-  /**
-   * Spawn Stunt Popup Notification
-   */
-  const triggerStunt = (name: string, points: number) => {
-    const id = `stunt_${Date.now()}_${Math.random()}`;
-    stuntScoreRef.current += points;
-    setStuntScore(stuntScoreRef.current);
-    setActiveStunts((prev) => [...prev, { id, name, points, createdAt: Date.now() }]);
-    HillRiderAudio.playStuntCheer();
-
-    setTimeout(() => {
-      setActiveStunts((prev) => prev.filter((s) => s.id !== id));
-    }, 1800);
-  };
-
-  /**
-   * Conclude Run & Trigger Game Over
-   */
-  const finishRun = useCallback((reason: 'flipped' | 'out_of_fuel') => {
-    if (rafIdRef.current) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
-    }
-
-    HillRiderAudio.stopEngine();
-    if (reason === 'flipped') {
-      HillRiderAudio.playCrash();
-    }
-
-    const finalDistanceMeters = Math.max(0, Math.round(posXRef.current / 10));
-    const runCoins = coinsCollectedRef.current;
-    const runStuntPts = stuntScoreRef.current;
-    const finalScore = finalDistanceMeters * 10 + runCoins * 50 + runStuntPts;
-
-    setCrashReason(reason);
-    setGameState('game_over');
-
-    // Update Persistent Records
-    saveUserData((prev) => ({
-      ...prev,
-      coins: prev.coins + runCoins,
-      bestDistance: Math.max(prev.bestDistance, finalDistanceMeters),
-      highScore: Math.max(prev.highScore, finalScore),
-      totalRuns: prev.totalRuns + 1,
-    }));
-
-    const durationSeconds = Math.max(1, Math.round((performance.now() - startTimeRef.current) / 1000));
-    onGameOver(finalScore, durationSeconds);
-  }, [onGameOver, saveUserData]);
-
-  /**
-   * Start a New Driving Run
-   */
-  const handleStartGame = () => {
-    const multipliers = getUpgradeMultipliers(userData.upgrades);
-
-    posXRef.current = 40;
-    posYRef.current = getTerrainHeight(40) - WHEEL_RADIUS - 10;
-    velXRef.current = 0;
-    velYRef.current = 0;
-    angleRef.current = 0;
-    angularVelRef.current = 0;
-    fuelRef.current = multipliers.fuelCapacity;
-    coinsCollectedRef.current = 0;
-    stuntScoreRef.current = 0;
-    airTimeRef.current = 0;
-    rotationAccumRef.current = 0;
-    wheelSpinAngleRef.current = 0;
-    outOfFuelTimerRef.current = 0;
-    collectiblesRef.current = generateTrackCollectibles(12000);
-    particlesRef.current = [];
-
-    setCurrentDistance(0);
-    setCurrentCoins(0);
-    setCurrentFuel(100);
-    setCurrentSpeed(0);
-    setStuntScore(0);
-    setActiveStunts([]);
-    setCrashReason(null);
-
-    startTimeRef.current = performance.now();
-    setGameState('playing');
+  // -------------------------------------------------------------
+  // Web Audio System & Sound State
+  // -------------------------------------------------------------
+  const initAudio = useCallback(() => {
     HillRiderAudio.init();
-    HillRiderAudio.startEngine();
-  };
+  }, []);
 
-  /**
-   * Keyboard Controls (ArrowLeft/Right, A/D)
-   */
+  useEffect(() => {
+    HillRiderAudio.setMuted(!soundEnabled);
+  }, [soundEnabled]);
+
+  // Clean up all audio on unmount
+  useEffect(() => {
+    return () => {
+      HillRiderAudio.stopAll();
+    };
+  }, []);
+
+  // -------------------------------------------------------------
+  // Dynamic Chunk Management (Seamless Endless Terrain & Performance)
+  // -------------------------------------------------------------
+  const loadChunk = useCallback((chunkIndex: number) => {
+    const scene = sceneRef.current;
+    if (!scene || activeChunksRef.current.has(chunkIndex)) return;
+
+    const startX = chunkIndex * CHUNK_SIZE;
+    const endX = (chunkIndex + 1) * CHUNK_SIZE;
+
+    const terrainGroup = createTerrainMesh(startX, endX);
+    const propsGroup = createEnvironmentProps(startX, endX);
+    const mountainsGroup = createMountainRange(startX, endX);
+
+    scene.add(terrainGroup);
+    scene.add(propsGroup);
+    scene.add(mountainsGroup);
+
+    if (!coinTemplateRef.current) coinTemplateRef.current = createCoinMesh();
+    if (!fuelTemplateRef.current) fuelTemplateRef.current = createFuelMesh();
+
+    const chunkItems = generateCollectiblesChunk(startX, endX);
+    const itemIds: string[] = [];
+
+    chunkItems.forEach((item) => {
+      collectiblesRef.current.push(item);
+      itemIds.push(item.id);
+
+      const template = item.type === 'coin' ? coinTemplateRef.current! : fuelTemplateRef.current!;
+      const mesh = template.clone();
+      mesh.position.set(item.x, item.y, item.z);
+      scene.add(mesh);
+      collectibleMeshesRef.current.set(item.id, mesh);
+    });
+
+    activeChunksRef.current.set(chunkIndex, {
+      index: chunkIndex,
+      terrainGroup,
+      propsGroup,
+      mountainsGroup,
+      itemIds,
+    });
+  }, []);
+
+  const unloadChunk = useCallback((chunkIndex: number) => {
+    const scene = sceneRef.current;
+    const chunk = activeChunksRef.current.get(chunkIndex);
+    if (!chunk || !scene) return;
+
+    scene.remove(chunk.terrainGroup);
+    scene.remove(chunk.propsGroup);
+    scene.remove(chunk.mountainsGroup);
+
+    const disposeGroup = (group: THREE.Group) => {
+      group.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          if (mesh.geometry) mesh.geometry.dispose();
+        }
+      });
+    };
+
+    disposeGroup(chunk.terrainGroup);
+    disposeGroup(chunk.propsGroup);
+    disposeGroup(chunk.mountainsGroup);
+
+    // Remove collectibles in this chunk
+    chunk.itemIds.forEach((id) => {
+      const mesh = collectibleMeshesRef.current.get(id);
+      if (mesh) {
+        scene.remove(mesh);
+        mesh.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const m = obj as THREE.Mesh;
+            if (m.geometry) m.geometry.dispose();
+          }
+        });
+        collectibleMeshesRef.current.delete(id);
+      }
+    });
+
+    collectiblesRef.current = collectiblesRef.current.filter((c) => !chunk.itemIds.includes(c.id));
+    activeChunksRef.current.delete(chunkIndex);
+  }, []);
+
+  const syncChunks = useCallback((carX: number) => {
+    const currentChunk = Math.floor(carX / CHUNK_SIZE);
+    const minChunk = Math.max(0, currentChunk - 1);
+    const maxChunk = currentChunk + 4; // Keeps 1000m ahead active
+
+    for (let i = minChunk; i <= maxChunk; i++) {
+      if (!activeChunksRef.current.has(i)) {
+        loadChunk(i);
+      }
+    }
+
+    // Unload trailing chunks
+    activeChunksRef.current.forEach((_, idx) => {
+      if (idx < minChunk - 1 || idx > maxChunk + 1) {
+        unloadChunk(idx);
+      }
+    });
+  }, [loadChunk, unloadChunk]);
+
+  // -------------------------------------------------------------
+  // Full Clean Game Restart (Play Again / Reset)
+  // -------------------------------------------------------------
+  const resetRun = useCallback(() => {
+    // 0. Ensure deterministic daily seed is initialized
+    resetSplineToDailySeed();
+
+    // 1. Reset Physics State
+    physicsStateRef.current = createInitialPhysicsState();
+    controlsRef.current = { gas: false, brake: false };
+    setIsGasActive(false);
+    setIsBrakeActive(false);
+    setIsOverturned(false);
+
+    // 2. Unload all active chunks cleanly and reload initial window
+    activeChunksRef.current.forEach((_, idx) => {
+      unloadChunk(idx);
+    });
+    activeChunksRef.current.clear();
+    collectiblesRef.current = [];
+    collectibleMeshesRef.current.clear();
+
+    // Load initial chunks: 0, 1, 2, 3, 4 (0m to 1250m)
+    for (let i = 0; i <= 4; i++) {
+      loadChunk(i);
+    }
+
+    // 3. Reset HUD State
+    setDistanceMeters(0);
+    setCoinsCount(0);
+    setFuelPercent(100);
+    setNormalizedScore(0);
+    setCurrentSpeedKmh(0);
+    setTimeLeft(TOTAL_SESSION_SECONDS);
+
+    // 4. Update 3D Vehicle Transform
+    if (vehicleRigRef.current) {
+      const p = physicsStateRef.current;
+      updateVehicleMeshTransform(
+        vehicleRigRef.current,
+        p.x,
+        p.y,
+        p.z,
+        p.pitch,
+        p.roll,
+        p.yaw,
+        p.wheelRotation,
+        p.rearSuspensionComp,
+        p.frontSuspensionComp,
+        p.frontLeftComp,
+        p.frontRightComp,
+        p.rearLeftComp,
+        p.rearRightComp
+      );
+    }
+
+    // 5. Reset Camera Position with complete vehicle framing
+    if (cameraRef.current) {
+      const p = physicsStateRef.current;
+      const camDistBehind = 8.8;
+      const camHeightAbove = 3.8;
+      const camSideOffset = 10.5;
+      cameraRef.current.position.set(p.x - camDistBehind, p.y + camHeightAbove, p.z + camSideOffset);
+      cameraRef.current.lookAt(p.x + 5.5, p.y + 0.8, 0);
+    }
+  }, [loadChunk, unloadChunk]);
+
+  // -------------------------------------------------------------
+  // Start Flow: Start Screen -> Countdown (3, 2, 1, GO) -> Playing
+  // -------------------------------------------------------------
+  const handleStartGame = useCallback(() => {
+    initAudio();
+    resetRun();
+    setStatus('countdown');
+    setCountdownText('3');
+    HillRiderAudio.playCountdownTick(false);
+
+    let count = 3;
+    const interval = setInterval(() => {
+      count -= 1;
+      if (count > 0) {
+        setCountdownText(count.toString());
+        HillRiderAudio.playCountdownTick(false);
+      } else if (count === 0) {
+        setCountdownText('GO!');
+        HillRiderAudio.playCountdownTick(true);
+      } else {
+        clearInterval(interval);
+        setStatus('playing');
+        HillRiderAudio.startEngine();
+        lastTimeRef.current = performance.now();
+      }
+    }, 700);
+  }, [initAudio, resetRun]);
+
+  const handleRestartRun = useCallback(() => {
+    HillRiderAudio.stopEngine();
+    handleStartGame();
+  }, [handleStartGame]);
+
+  // -------------------------------------------------------------
+  // Touch / Pointer / Mouse Control Handlers (Android Optimized)
+  // -------------------------------------------------------------
+  const handleGasStart = useCallback((e?: React.SyntheticEvent) => {
+    if (e) {
+      e.preventDefault();
+    }
+    controlsRef.current.gas = true;
+    setIsGasActive(true);
+    initAudio();
+  }, [initAudio]);
+
+  const handleGasEnd = useCallback((e?: React.SyntheticEvent) => {
+    if (e) {
+      e.preventDefault();
+    }
+    controlsRef.current.gas = false;
+    setIsGasActive(false);
+  }, []);
+
+  const handleBrakeStart = useCallback((e?: React.SyntheticEvent) => {
+    if (e) {
+      e.preventDefault();
+    }
+    controlsRef.current.brake = true;
+    setIsBrakeActive(true);
+    initAudio();
+  }, [initAudio]);
+
+  const handleBrakeEnd = useCallback((e?: React.SyntheticEvent) => {
+    if (e) {
+      e.preventDefault();
+    }
+    controlsRef.current.brake = false;
+    setIsBrakeActive(false);
+  }, []);
+
+  // Keyboard controls listener (Arrow keys, WASD, and Space)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (gameState !== 'playing') return;
+      if (e.repeat) return;
       const key = e.key.toLowerCase();
-      if (key === 'arrowright' || key === 'd') {
-        gasPressedRef.current = true;
-      } else if (key === 'arrowleft' || key === 'a') {
-        brakePressedRef.current = true;
+      if (key === 'arrowright' || key === 'arrowup' || key === 'd' || key === 'w') {
+        controlsRef.current.gas = true;
+        setIsGasActive(true);
+        initAudio();
+      } else if (key === 'arrowleft' || key === 'arrowdown' || key === 'a' || key === 's' || key === ' ') {
+        controlsRef.current.brake = true;
+        setIsBrakeActive(true);
+        initAudio();
       }
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase();
-      if (key === 'arrowright' || key === 'd') {
-        gasPressedRef.current = false;
-      } else if (key === 'arrowleft' || key === 'a') {
-        brakePressedRef.current = false;
+      if (key === 'arrowright' || key === 'arrowup' || key === 'd' || key === 'w') {
+        controlsRef.current.gas = false;
+        setIsGasActive(false);
+      } else if (key === 'arrowleft' || key === 'arrowdown' || key === 'a' || key === 's' || key === ' ') {
+        controlsRef.current.brake = false;
+        setIsBrakeActive(false);
       }
     };
 
@@ -276,845 +436,773 @@ export const HillRiderGame: React.FC<HillRiderGameProps> = ({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [gameState]);
+  }, [initAudio]);
 
-  /**
-   * Core 2D Physics & Canvas Render Loop
-   */
+  // -------------------------------------------------------------
+  // Three.js Scene Setup (Lights, Shadows, Road Mesh, Vehicle Rig)
+  // -------------------------------------------------------------
   useEffect(() => {
-    if (gameState !== 'playing') {
-      if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
-      HillRiderAudio.stopEngine();
-      return;
-    }
+    const container = mountRef.current;
+    if (!container) return;
 
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    // Scene
+    const scene = new THREE.Scene();
+    sceneRef.current = scene;
 
-    const multipliers = getUpgradeMultipliers(userData.upgrades);
-    let isRunning = true;
+    // Clean Highland Ethiopian Sky & Atmospheric Fog
+    scene.background = new THREE.Color(0xa0c4e2);
+    scene.fog = new THREE.FogExp2(0xa0c4e2, 0.0075);
 
-    const loop = () => {
-      if (!isRunning) return;
+    // Camera (Third-Person Chase Perspective)
+    const camera = new THREE.PerspectiveCamera(
+      52,
+      container.clientWidth / Math.max(1, container.clientHeight),
+      0.2,
+      600
+    );
+    const initP = physicsStateRef.current;
+    const camDistBehind = 8.8;
+    const camHeightAbove = 3.8;
+    const camSideOffset = 10.5;
+    camera.position.set(initP.x - camDistBehind, initP.y + camHeightAbove, initP.z + camSideOffset);
+    camera.lookAt(initP.x + 5.5, initP.y + 0.8, 0);
+    cameraRef.current = camera;
 
-      // -------------------------------------------------------------
-      // 1. PHYSICS UPDATE STEP
-      // -------------------------------------------------------------
-      const gas = gasPressedRef.current && fuelRef.current > 0;
-      const brake = brakePressedRef.current;
+    // WebGL Renderer with Shadow Maps & Antialiasing
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    rendererRef.current = renderer;
 
-      // Fuel consumption
-      if (fuelRef.current > 0) {
-        let drain = multipliers.fuelDrainRate;
-        if (gas) drain *= 1.8;
-        fuelRef.current = Math.max(0, fuelRef.current - drain);
-        setCurrentFuel(Math.round((fuelRef.current / multipliers.fuelCapacity) * 100));
-      }
+    container.replaceChildren(renderer.domElement);
 
-      // Check Out of Fuel stop condition
-      if (fuelRef.current <= 0) {
-        if (Math.abs(velXRef.current) < 0.15) {
-          outOfFuelTimerRef.current += 1;
-          if (outOfFuelTimerRef.current > 60) {
-            finishRun('out_of_fuel');
-            return;
-          }
-        }
-      }
+    // ==========================================
+    // LIGHTING & AMBIENCE
+    // ==========================================
+    const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x4a3b32, 0.95);
+    hemiLight.position.set(0, 50, 0);
+    scene.add(hemiLight);
 
-      // Apply Gravity
-      velYRef.current += GRAVITY;
+    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.45);
+    dirLight.position.set(25, 45, 30);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 1024;
+    dirLight.shadow.mapSize.height = 1024;
+    dirLight.shadow.camera.near = 0.5;
+    dirLight.shadow.camera.far = 160;
+    dirLight.shadow.camera.left = -30;
+    dirLight.shadow.camera.right = 30;
+    dirLight.shadow.camera.top = 30;
+    dirLight.shadow.camera.bottom = -30;
+    dirLight.shadow.bias = -0.0005;
+    scene.add(dirLight);
+    dirLightRef.current = dirLight;
 
-      // Wheel Positions based on Chassis Center & Angle
-      const cosA = Math.cos(angleRef.current);
-      const sinA = Math.sin(angleRef.current);
+    const ambLight = new THREE.AmbientLight(0xffffff, 0.45);
+    scene.add(ambLight);
 
-      const rearWheelX = posXRef.current - cosA * CHASSIS_HALF_WIDTH;
-      const rearWheelY = posYRef.current - sinA * CHASSIS_HALF_WIDTH + 10;
+    // Subterranean Bedrock Horizon Foundation (Prevents any sky/void below terrain)
+    const baseBedrockGeo = new THREE.PlaneGeometry(10000, 600);
+    baseBedrockGeo.rotateX(-Math.PI / 2);
+    const baseBedrockMat = new THREE.MeshStandardMaterial({
+      color: 0x2e241e,
+      roughness: 0.98,
+      metalness: 0.02,
+      flatShading: true,
+    });
+    const baseBedrockMesh = new THREE.Mesh(baseBedrockGeo, baseBedrockMat);
+    baseBedrockMesh.position.set(4000, -125, 0);
+    baseBedrockMesh.receiveShadow = true;
+    scene.add(baseBedrockMesh);
 
-      const frontWheelX = posXRef.current + cosA * CHASSIS_HALF_WIDTH;
-      const frontWheelY = posYRef.current + sinA * CHASSIS_HALF_WIDTH + 10;
+    // ==========================================
+    // 3D VEHICLE RIG
+    // ==========================================
+    const vehicleRig = createVehicle3D();
+    vehicleRigRef.current = vehicleRig;
+    scene.add(vehicleRig.rootGroup);
 
-      // Ground Heights at wheel contacts
-      const rearGroundY = getTerrainHeight(rearWheelX);
-      const frontGroundY = getTerrainHeight(frontWheelX);
+    // Initial vehicle placement and chunks setup
+    resetRun();
 
-      const rearDistToGround = rearGroundY - (rearWheelY + WHEEL_RADIUS);
-      const frontDistToGround = frontGroundY - (frontWheelY + WHEEL_RADIUS);
-
-      const rearGrounded = rearDistToGround <= 0;
-      const frontGrounded = frontDistToGround <= 0;
-      const anyGrounded = rearGrounded || frontGrounded;
-
-      // Ground Contact & Spring Suspension Response
-      if (rearGrounded) {
-        const penetration = Math.abs(rearDistToGround);
-        const springForce = penetration * multipliers.suspensionStiffness;
-        velYRef.current -= springForce;
-        angularVelRef.current += springForce * 0.015;
-
-        // Ground slope & traction
-        const slope = getTerrainSlope(rearWheelX);
-        if (gas) {
-          velXRef.current += Math.cos(slope) * multipliers.enginePower * multipliers.gripFactor;
-          velYRef.current += Math.sin(slope) * multipliers.enginePower * multipliers.gripFactor;
-        }
-        if (brake) {
-          velXRef.current *= 0.92;
-        }
-      }
-
-      if (frontGrounded) {
-        const penetration = Math.abs(frontDistToGround);
-        const springForce = penetration * multipliers.suspensionStiffness;
-        velYRef.current -= springForce;
-        angularVelRef.current -= springForce * 0.015;
-
-        if (brake) {
-          velXRef.current *= 0.92;
-        }
-      }
-
-      // Airborne Dynamics & Pitch Torque Controls
-      if (!anyGrounded) {
-        airTimeRef.current += 1;
-        if (gas) {
-          angularVelRef.current += 0.0075; // Clockwise tilt / front pitch
-        }
-        if (brake) {
-          angularVelRef.current -= 0.0075; // Counter-clockwise tilt / back pitch
-        }
-
-        // Track Stunt Rotations (Flips)
-        rotationAccumRef.current += angularVelRef.current;
-        if (rotationAccumRef.current >= Math.PI * 2) {
-          triggerStunt('FRONT FLIP!', 500);
-          rotationAccumRef.current -= Math.PI * 2;
-        } else if (rotationAccumRef.current <= -Math.PI * 2) {
-          triggerStunt('BACK FLIP!', 800);
-          rotationAccumRef.current += Math.PI * 2;
-        }
-      } else {
-        // Just landed!
-        if (airTimeRef.current > 45) {
-          const airSecs = (airTimeRef.current / 60).toFixed(1);
-          triggerStunt(`AIR TIME (${airSecs}s)`, Math.round(airTimeRef.current * 4));
-        }
-        airTimeRef.current = 0;
-        rotationAccumRef.current = 0;
-      }
-
-      // Natural alignment on ground + rotational damping
-      if (anyGrounded) {
-        const groundSlope = getTerrainSlope(posXRef.current);
-        const angleDiff = groundSlope - angleRef.current;
-        angularVelRef.current += angleDiff * 0.12;
-        angularVelRef.current *= 0.72; // heavy damping on ground
-        velXRef.current *= 0.992; // rolling resistance
-      } else {
-        angularVelRef.current *= 0.985; // air resistance
-        velXRef.current *= 0.998;
-      }
-
-      // Speed Clamp
-      velXRef.current = Math.min(multipliers.topSpeed, Math.max(-4, velXRef.current));
-
-      // Update positions
-      posXRef.current += velXRef.current;
-      posYRef.current += velYRef.current;
-      angleRef.current += angularVelRef.current;
-
-      // Wheel Spin animation
-      wheelSpinAngleRef.current += velXRef.current * 0.18;
-
-      // Crash / Flip Detection: Upside down and hitting terrain
-      const currentChassisY = posYRef.current;
-      const groundAtCenter = getTerrainHeight(posXRef.current);
-      const isUpsideDown = Math.abs(angleRef.current) > 1.85 || Math.abs(angleRef.current) < -1.85;
-
-      if (isUpsideDown && currentChassisY + 5 >= groundAtCenter) {
-        finishRun('flipped');
-        return;
-      }
-
-      // Collectibles Check
-      collectiblesRef.current.forEach((item) => {
-        if (!item.collected) {
-          const dx = item.x - posXRef.current;
-          const dy = item.y - posYRef.current;
-          const dist = Math.sqrt(dx * dx + dy * dy);
-          if (dist < 36) {
-            item.collected = true;
-            if (item.type === 'fuel') {
-              fuelRef.current = multipliers.fuelCapacity;
-              setCurrentFuel(100);
-              HillRiderAudio.playFuelRefill();
-              triggerStunt('FUEL FULL!', 150);
-            } else {
-              coinsCollectedRef.current += item.value;
-              setCurrentCoins(coinsCollectedRef.current);
-              HillRiderAudio.playCoinCollect();
-            }
-          }
-        }
-      });
-
-      // Exhaust Particles when driving
-      if (gas && Math.random() < 0.6) {
-        particlesRef.current.push({
-          id: `p_${Date.now()}_${Math.random()}`,
-          x: posXRef.current - cosA * 28 - sinA * 5,
-          y: posYRef.current - sinA * 28 + cosA * 5,
-          vx: -velXRef.current * 0.3 + (Math.random() - 0.5) * 1.2,
-          vy: -1.5 - Math.random() * 1.5,
-          size: Math.random() * 4 + 3,
-          alpha: 0.8,
-          color: Math.random() > 0.4 ? '#94a3b8' : '#cbd5e1',
-        });
-      }
-
-      // Update Audio Engine
-      HillRiderAudio.updateEngine(gas ? 1 : brake ? -0.5 : 0, velXRef.current);
-
-      // Update UI Distance & Speed
-      const distMeters = Math.max(0, Math.round(posXRef.current / 10));
-      setCurrentDistance(distMeters);
-      setCurrentSpeed(Math.round(Math.abs(velXRef.current) * 4.2));
-
-      // -------------------------------------------------------------
-      // 2. CANVAS RENDERING STEP (Smooth Camera Tracking)
-      // -------------------------------------------------------------
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      const cameraX = posXRef.current - 140; // keep vehicle centered horizontally
-      const cameraY = posYRef.current - 240;
-
-      ctx.save();
-      ctx.translate(-cameraX, -cameraY);
-
-      // A. Distant Mountain Silhouettes (Parallax)
-      ctx.fillStyle = '#05234A';
-      ctx.beginPath();
-      ctx.moveTo(cameraX - 100, cameraY + 400);
-      for (let mx = cameraX - 100; mx <= cameraX + canvas.width + 100; mx += 150) {
-        const my = 280 + Math.sin(mx * 0.001) * 70 + Math.cos(mx * 0.002) * 40;
-        ctx.lineTo(mx, my);
-      }
-      ctx.lineTo(cameraX + canvas.width + 100, cameraY + 600);
-      ctx.lineTo(cameraX - 100, cameraY + 600);
-      ctx.fill();
-
-      // B. Foreground Rolling Highland Terrain
-      ctx.beginPath();
-      ctx.moveTo(cameraX - 50, cameraY + canvas.height + 100);
-      for (let tx = cameraX - 50; tx <= cameraX + canvas.width + 50; tx += 8) {
-        ctx.lineTo(tx, getTerrainHeight(tx));
-      }
-      ctx.lineTo(cameraX + canvas.width + 50, cameraY + canvas.height + 200);
-      ctx.lineTo(cameraX - 50, cameraY + canvas.height + 200);
-
-      // Grass & Dirt Gradient
-      const groundGrad = ctx.createLinearGradient(0, 300, 0, 700);
-      groundGrad.addColorStop(0, '#70C922'); // Lush highland grass top
-      groundGrad.addColorStop(0.08, '#4d8a17');
-      groundGrad.addColorStop(0.25, '#854d0e'); // Rich highland soil
-      groundGrad.addColorStop(1, '#1e293b'); // Rocky bedrock
-      ctx.fillStyle = groundGrad;
-      ctx.fill();
-
-      // Grass Blade Edge Stroke
-      ctx.strokeStyle = '#a3e635';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-
-      // Distance Markers every 100 meters (1000 px)
-      const firstMarker = Math.floor((cameraX - 100) / 1000) * 1000;
-      for (let mx = firstMarker; mx < cameraX + canvas.width + 100; mx += 1000) {
-        if (mx > 0) {
-          const my = getTerrainHeight(mx);
-          ctx.fillStyle = '#0B3B70';
-          ctx.fillRect(mx - 3, my - 35, 6, 35);
-          ctx.fillStyle = '#fbbf24';
-          ctx.fillRect(mx - 15, my - 55, 30, 20);
-          ctx.fillStyle = '#020d1c';
-          ctx.font = 'bold 10px monospace';
-          ctx.textAlign = 'center';
-          ctx.fillText(`${mx / 10}m`, mx, my - 41);
-        }
-      }
-
-      // C. Render Collectibles (Coins & Fuel Cans)
-      collectiblesRef.current.forEach((item) => {
-        if (item.collected) return;
-        if (item.x < cameraX - 50 || item.x > cameraX + canvas.width + 50) return;
-
-        if (item.type === 'fuel') {
-          // Red Jerrycan with Fuel text
-          ctx.save();
-          ctx.translate(item.x, item.y);
-          ctx.fillStyle = '#ef4444';
-          ctx.fillRect(-12, -14, 24, 28);
-          ctx.fillStyle = '#b91c1c';
-          ctx.fillRect(-10, -12, 20, 4);
-          ctx.fillStyle = '#ffffff';
-          ctx.font = 'bold 9px monospace';
-          ctx.textAlign = 'center';
-          ctx.fillText('GAS', 0, 4);
-          // Handle
-          ctx.strokeStyle = '#991b1b';
-          ctx.lineWidth = 3;
-          ctx.strokeRect(-8, -18, 16, 6);
-          ctx.restore();
-        } else {
-          // Gold Coin
-          ctx.save();
-          ctx.translate(item.x, item.y);
-          const isLarge = item.type === 'coin_large';
-          const radius = isLarge ? 12 : 9;
-          ctx.fillStyle = '#fbbf24';
-          ctx.beginPath();
-          ctx.arc(0, 0, radius, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = '#d97706';
-          ctx.lineWidth = 2;
-          ctx.stroke();
-          ctx.fillStyle = '#78350f';
-          ctx.font = `bold ${isLarge ? 11 : 9}px monospace`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText('$', 0, 1);
-          ctx.restore();
-        }
-      });
-
-      // D. Exhaust Particles
-      particlesRef.current.forEach((p, idx) => {
-        p.x += p.vx;
-        p.y += p.vy;
-        p.alpha -= 0.025;
-        if (p.alpha <= 0) {
-          particlesRef.current.splice(idx, 1);
-          return;
-        }
-        ctx.fillStyle = p.color;
-        ctx.globalAlpha = p.alpha;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-      });
-
-      // E. Render Vehicle & Wheels
-      ctx.save();
-      ctx.translate(posXRef.current, posYRef.current);
-      ctx.rotate(angleRef.current);
-
-      // Chassis Body (Original Highland Rover)
-      ctx.fillStyle = '#0B3B70'; // Brand Navy
-      ctx.beginPath();
-      ctx.roundRect(-CHASSIS_HALF_WIDTH - 4, -14, CHASSIS_HALF_WIDTH * 2 + 8, 20, 6);
-      ctx.fill();
-      ctx.strokeStyle = '#70C922'; // Green Accent
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-
-      // Roll Cage Bars & Cockpit
-      ctx.strokeStyle = '#94a3b8';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(-16, -14);
-      ctx.lineTo(-4, -30);
-      ctx.lineTo(16, -30);
-      ctx.lineTo(24, -14);
-      ctx.stroke();
-
-      // Driver Helmet & Visor
-      ctx.fillStyle = '#f59e0b';
-      ctx.beginPath();
-      ctx.arc(4, -22, 7, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#020d1c';
-      ctx.fillRect(5, -24, 6, 4); // Visor
-
-      // Rear Spoiler & Exhaust
-      ctx.fillStyle = '#70C922';
-      ctx.fillRect(-CHASSIS_HALF_WIDTH - 6, -26, 8, 14);
-      ctx.fillStyle = '#475569';
-      ctx.fillRect(-CHASSIS_HALF_WIDTH - 2, 0, 6, 4);
-
-      // Suspension Springs & Rear/Front Wheels
-      const drawWheel = (wx: number, wy: number) => {
-        ctx.save();
-        ctx.translate(wx, wy);
-        ctx.rotate(wheelSpinAngleRef.current);
-
-        // Tire
-        ctx.fillStyle = '#1e293b';
-        ctx.beginPath();
-        ctx.arc(0, 0, WHEEL_RADIUS, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#475569';
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
-
-        // Knobby Treads
-        for (let i = 0; i < 6; i++) {
-          const treadA = (Math.PI * 2 * i) / 6;
-          ctx.fillStyle = '#0f172a';
-          ctx.fillRect(Math.cos(treadA) * (WHEEL_RADIUS - 3) - 2, Math.sin(treadA) * (WHEEL_RADIUS - 3) - 2, 4, 4);
-        }
-
-        // Rim
-        ctx.fillStyle = '#70C922';
-        ctx.beginPath();
-        ctx.arc(0, 0, 5, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.restore();
-      };
-
-      drawWheel(-CHASSIS_HALF_WIDTH, 10);
-      drawWheel(CHASSIS_HALF_WIDTH, 10);
-
-      ctx.restore(); // Restore vehicle transformation
-
-      ctx.restore(); // Restore camera transformation
-
-      rafIdRef.current = requestAnimationFrame(loop);
+    // ==========================================
+    // WINDOW RESIZE HANDLER
+    // ==========================================
+    const handleResize = () => {
+      if (!container || !cameraRef.current || !rendererRef.current) return;
+      const width = container.clientWidth;
+      const height = container.clientHeight;
+      cameraRef.current.aspect = width / Math.max(1, height);
+      cameraRef.current.updateProjectionMatrix();
+      rendererRef.current.setSize(width, height);
     };
 
-    rafIdRef.current = requestAnimationFrame(loop);
+    const resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(container);
 
     return () => {
-      isRunning = false;
-      if (rafIdRef.current) cancelAnimationFrame(rafIdRef.current);
+      resizeObserver.disconnect();
+      if (animationFrameIdRef.current) {
+        cancelAnimationFrame(animationFrameIdRef.current);
+      }
+      renderer.dispose();
+      container.replaceChildren();
     };
-  }, [gameState, finishRun, userData.upgrades]);
+  }, [resetRun]);
+
+  // -------------------------------------------------------------
+  // Main Animation / Physics Game Loop
+  // -------------------------------------------------------------
+  useEffect(() => {
+    let hudThrottleTimer = 0;
+
+    const gameLoop = (currentTime: number) => {
+      const dt = Math.min(0.035, (currentTime - lastTimeRef.current) / 1000);
+      lastTimeRef.current = currentTime;
+
+      const physics = physicsStateRef.current;
+      const rig = vehicleRigRef.current;
+      const camera = cameraRef.current;
+      const scene = sceneRef.current;
+      const renderer = rendererRef.current;
+
+      // 1. STEP PHYSICS (If actively playing)
+      if (status === 'playing') {
+        const result = stepVehiclePhysics(
+          physics,
+          controlsRef.current,
+          collectiblesRef.current,
+          dt
+        );
+
+        // Synchronize procedural terrain chunks ahead of player
+        syncChunks(physics.x);
+
+        // Dynamic Engine Audio Synthesizer Update (RPM, throttle, steep hill load strain, airborne limiter)
+        const slopeInfo = getTerrainSlopeAt(physics.x, 0);
+        HillRiderAudio.updateEngine({
+          throttle: controlsRef.current.gas ? 1.0 : 0.0,
+          brake: controlsRef.current.brake ? 1.0 : 0.0,
+          speed: physics.vx,
+          slopeAngle: slopeInfo.slopeAngle,
+          isAirborne: physics.isAirborne,
+          isGrounded: physics.isGrounded,
+        });
+
+        // Dynamic Suspension Landing Impact Thud
+        if (result.landedThisFrame && result.impactSpeed > 3.2) {
+          HillRiderAudio.playLandingThud(Math.min(2.5, result.impactSpeed / 3.8));
+        }
+
+        // Collectibles Audio (Coins & Fuel)
+        if (result.collectedItems.length > 0) {
+          result.collectedItems.forEach((c) => {
+            if (c.type === 'coin') {
+              HillRiderAudio.playCoinCollect();
+            } else if (c.type === 'fuel') {
+              HillRiderAudio.playFuelRefill();
+            }
+            const mesh = collectibleMeshesRef.current.get(c.id);
+            if (mesh) {
+              mesh.visible = false;
+            }
+          });
+        }
+
+        // Check for Game Over Failure
+        if (physics.isCrashed) {
+          HillRiderAudio.playCrash();
+          HillRiderAudio.stopEngine();
+          const reason = physics.crashReason || 'flipped';
+          setCrashReason(reason);
+          setStatus('game_over');
+
+          const finalScore = physics.finalScore;
+
+          // Save personal best records
+          saveUserData({
+            coins: userData.coins + physics.coinsCollected,
+            bestDistance: Math.max(userData.bestDistance, Math.floor(physics.distance)),
+            bestScore: Math.max(userData.bestScore, finalScore),
+            totalRuns: userData.totalRuns + 1,
+          });
+
+          // Submit tournament score to platform
+          if (onScoreSubmit) {
+            onScoreSubmit(finalScore);
+          }
+        }
+      }
+
+      // 2. UPDATE 3D VEHICLE RIG
+      if (rig) {
+        updateVehicleMeshTransform(
+          rig,
+          physics.x,
+          physics.y,
+          physics.z,
+          physics.pitch,
+          physics.roll,
+          physics.yaw,
+          physics.wheelRotation,
+          physics.rearSuspensionComp,
+          physics.frontSuspensionComp,
+          physics.frontLeftComp,
+          physics.frontRightComp,
+          physics.rearLeftComp,
+          physics.rearRightComp
+        );
+      }
+
+      // 3. UPDATE ROTATION ON ACTIVE COLLECTIBLES
+      const spinAngle = currentTime * 0.003;
+      collectibleMeshesRef.current.forEach((mesh) => {
+        if (mesh.visible) {
+          mesh.rotation.y = spinAngle;
+        }
+      });
+
+      // 4. THIRD-PERSON CHASE CAMERA SMOOTH FOLLOW (Framing full vehicle & road ahead)
+      if (camera) {
+        const camDistBehind = 8.8;
+        const camHeightAbove = 3.8;
+        const camSideOffset = 10.5;
+
+        const targetCamX = physics.x - camDistBehind;
+        const targetCamY = physics.y + camHeightAbove;
+        const targetCamZ = physics.z + camSideOffset;
+
+        // Smooth camera lerp
+        camera.position.x += (targetCamX - camera.position.x) * 0.14;
+        camera.position.y += (targetCamY - camera.position.y) * 0.14;
+        camera.position.z += (targetCamZ - camera.position.z) * 0.14;
+
+        // Look forward along the asphalt road
+        const lookAheadX = physics.x + 5.5;
+        const lookAheadY = getTerrainElevation(lookAheadX, 0) + 0.8;
+        camera.lookAt(lookAheadX, lookAheadY, 0);
+
+        // Keep directional sunlight centered around player
+        if (dirLightRef.current) {
+          dirLightRef.current.position.set(physics.x + 25, physics.y + 45, 30);
+          dirLightRef.current.target.position.set(physics.x, physics.y, 0);
+          dirLightRef.current.target.updateMatrixWorld();
+        }
+      }
+
+      // 5. THROTTLED REACT HUD STATE UPDATE (60fps -> 20fps for performance)
+      hudThrottleTimer += dt;
+      if (hudThrottleTimer >= 0.05) {
+        hudThrottleTimer = 0;
+        setDistanceMeters(Math.floor(physics.distance));
+        setCoinsCount(physics.coinsCollected);
+        setFuelPercent(Math.max(0, Math.round(physics.fuel)));
+        setCurrentSpeedKmh(Math.max(0, Math.round(Math.abs(physics.vx) * 3.6)));
+        setIsOverturned(physics.isFlipped);
+        setNormalizedScore(physics.finalScore);
+        const remainingTime = Math.max(0, TOTAL_SESSION_SECONDS - physics.driveTimeSeconds);
+        setTimeLeft(Math.ceil(remainingTime));
+      }
+
+      // 6. RENDER THREE.JS SCENE
+      if (scene && camera && renderer) {
+        renderer.render(scene, camera);
+      }
+
+      animationFrameIdRef.current = requestAnimationFrame(gameLoop);
+    };
+
+    lastTimeRef.current = performance.now();
+    animationFrameIdRef.current = requestAnimationFrame(gameLoop);
+
+    return () => {
+      if (animationFrameIdRef.current) {
+        cancelAnimationFrame(animationFrameIdRef.current);
+      }
+    };
+  }, [status, syncChunks, saveUserData, userData, onScoreSubmit]);
 
   return (
-    <div className="relative w-full max-w-md mx-auto flex flex-col items-center select-none bg-[#020d1c] rounded-3xl overflow-hidden border-2 border-[#0B3B70] shadow-2xl min-h-[620px]">
-      
-      {/* 1. TOP HEADER HUD */}
-      <div className="w-full bg-gradient-to-r from-[#0B3B70] via-[#05234A] to-[#0B3B70] px-4 py-2.5 border-b border-[#0B3B70] flex items-center justify-between z-20">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-[#0B3B70] to-[#70C922] flex items-center justify-center text-white font-black shadow-md">
-            <Gauge className="w-4 h-4" />
+    <div
+      id="hill-climb-root"
+      className="relative w-full h-full min-h-[580px] bg-slate-950 flex flex-col select-none overflow-hidden font-sans"
+    >
+      {/* ========================================================================= */}
+      {/* 1. TOP HEADER BAR: TelePlus Brand, Tournament Score HUD, Sound, Pause      */}
+      {/* ========================================================================= */}
+      <div className="relative z-30 flex items-center justify-between px-3 sm:px-5 py-2.5 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 shadow-md">
+        
+        {/* Game Title & Best Record */}
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={onExit}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white flex items-center gap-1 text-xs font-bold transition-colors cursor-pointer border border-slate-700"
+            title="Exit Game"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">EXIT</span>
+          </button>
+
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-[#1688C9] to-[#8BCB3D] flex items-center justify-center text-white font-black text-xs shadow-md">
+            3D
           </div>
           <div>
-            <div className="text-white font-extrabold text-sm tracking-wide flex items-center gap-1.5">
-              <span>Hill Rider</span>
-            </div>
-            <div className="text-[10px] text-slate-300 font-medium flex items-center gap-1">
-              <Coins className="w-3 h-3 text-amber-400" />
-              <span>{userData.coins.toLocaleString()} Total Coins</span>
+            <h1 className="text-white font-black text-sm sm:text-base tracking-tight leading-none">
+              HILL CLIMB 3D
+            </h1>
+            <div className="text-[10px] text-slate-400 font-semibold flex items-center gap-1.5 mt-0.5">
+              <span>BEST: <strong className="text-amber-400 font-mono">{userData.bestScore} PTS</strong></span>
+              <span>•</span>
+              <span>{userData.bestDistance}m</span>
             </div>
           </div>
         </div>
 
-        {/* Action Controls */}
+        {/* Live Score & Time Displays */}
         <div className="flex items-center gap-2">
+          {/* Live Score Display */}
+          <div className="px-3 py-1 rounded-xl bg-slate-800/90 border border-slate-700/80 flex items-center gap-2">
+            <Trophy className="w-4 h-4 text-amber-400" />
+            <div className="text-right leading-none">
+              <div className="text-[9px] text-slate-400 uppercase font-bold">SCORE</div>
+              <div className="text-[#8BCB3D] font-mono font-black text-sm sm:text-base">
+                {normalizedScore}
+              </div>
+            </div>
+          </div>
+
+          {/* Live 120s Time Limit Display */}
+          <div className={`px-2.5 sm:px-3 py-1 rounded-xl bg-slate-800/90 border flex items-center gap-1.5 sm:gap-2 ${
+            timeLeft <= 15 ? 'border-rose-500/80 text-rose-400 animate-pulse' : 'border-slate-700/80 text-cyan-400'
+          }`}>
+            <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <div className="text-right leading-none">
+              <div className="text-[9px] text-slate-400 uppercase font-bold">TIME</div>
+              <div className="font-mono font-black text-sm sm:text-base">
+                {formatTime(timeLeft)}
+              </div>
+            </div>
+          </div>
+
+          {/* Sound Toggle */}
           <button
-            onClick={() => setMuted(!muted)}
-            className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 transition-colors"
-            title={muted ? 'Unmute' : 'Mute'}
+            onClick={() => setSoundEnabled((prev) => !prev)}
+            className="w-8 h-8 rounded-xl bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+            aria-label="Toggle Sound"
           >
-            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-rose-400" />}
           </button>
 
-          {gameState === 'playing' && (
+          {/* Pause / Resume */}
+          {status === 'playing' && (
             <button
-              onClick={() => finishRun('out_of_fuel')}
-              className="p-1.5 rounded-lg bg-rose-500/20 text-rose-300 hover:bg-rose-500/30 transition-colors text-xs font-bold px-2.5"
+              onClick={() => {
+                HillRiderAudio.stopEngine();
+                setStatus('paused');
+              }}
+              className="w-8 h-8 rounded-xl bg-slate-800 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+              aria-label="Pause Game"
             >
-              End Run
+              <Pause className="w-4 h-4" />
             </button>
           )}
-
-          <button
-            onClick={onExit}
-            className="p-1.5 rounded-lg bg-slate-800/80 hover:bg-rose-500/30 text-slate-300 hover:text-rose-300 transition-colors cursor-pointer"
-            title="Exit Game"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
         </div>
       </div>
 
-      {/* 2. PLAYING STATS & FUEL GAUGE */}
-      {gameState === 'playing' && (
-        <div className="w-full bg-[#05234A]/90 border-b border-[#0B3B70] px-4 py-2 flex flex-col gap-1.5 z-20">
-          <div className="grid grid-cols-4 gap-2 text-center text-xs">
-            {/* Distance */}
-            <div className="bg-slate-900/70 rounded-xl py-1 px-1.5 border border-slate-800">
-              <div className="text-[9px] text-slate-400 uppercase font-semibold">Distance</div>
-              <div className="text-[#70C922] font-black font-mono text-xs">{currentDistance}m</div>
-            </div>
-
-            {/* Run Coins */}
-            <div className="bg-slate-900/70 rounded-xl py-1 px-1.5 border border-slate-800">
-              <div className="text-[9px] text-amber-400 uppercase font-semibold flex items-center justify-center gap-0.5">
-                <Coins className="w-2.5 h-2.5" />
-                <span>Coins</span>
-              </div>
-              <div className="text-amber-300 font-black font-mono text-xs">+{currentCoins}</div>
-            </div>
-
-            {/* Speed */}
-            <div className="bg-slate-900/70 rounded-xl py-1 px-1.5 border border-slate-800">
-              <div className="text-[9px] text-cyan-400 uppercase font-semibold">Speed</div>
-              <div className="text-white font-black font-mono text-xs">{currentSpeed} km/h</div>
-            </div>
-
-            {/* Best */}
-            <div className="bg-slate-900/70 rounded-xl py-1 px-1.5 border border-slate-800">
-              <div className="text-[9px] text-slate-400 uppercase font-semibold">Record</div>
-              <div className="text-slate-200 font-black font-mono text-xs">{userData.bestDistance}m</div>
-            </div>
-          </div>
-
-          {/* Fuel Bar */}
-          <div className="w-full flex items-center gap-2">
-            <Fuel className={`w-3.5 h-3.5 ${currentFuel < 25 ? 'text-rose-500 animate-pulse' : 'text-amber-400'}`} />
-            <div className="flex-1 h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-700">
-              <div
-                className={`h-full transition-all duration-75 ${
-                  currentFuel > 50
-                    ? 'bg-gradient-to-r from-[#70C922] to-emerald-400'
-                    : currentFuel > 25
-                    ? 'bg-gradient-to-r from-amber-500 to-yellow-400'
-                    : 'bg-rose-500 animate-pulse'
-                }`}
-                style={{ width: `${currentFuel}%` }}
-              />
-            </div>
-            <span className="text-[10px] font-mono font-bold text-slate-300 w-8 text-right">
-              {currentFuel}%
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* =========================================================================
-          VIEW ROUTING (MENU, GARAGE, PLAYING CANVAS, GAME OVER)
-         ========================================================================= */}
-
-      {/* 3. MENU SCREEN */}
-      {gameState === 'menu' && (
-        <div className="w-full flex-1 flex flex-col items-center justify-between p-5 text-center animate-in fade-in overflow-y-auto max-h-[540px]">
-          <div>
-            <div className="relative mb-3 mt-2 inline-block">
-              <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-[#0B3B70] via-[#05234A] to-[#70C922] p-1 shadow-[0_0_25px_rgba(112,201,34,0.4)]">
-                <div className="w-full h-full bg-[#020d1c] rounded-[22px] flex items-center justify-center">
-                  <Gauge className="w-10 h-10 text-[#70C922]" />
-                </div>
-              </div>
-            </div>
-
-            <h2 className="text-2xl font-black text-white tracking-tight mb-1">
-              HILL RIDER
-            </h2>
-            <p className="text-xs text-slate-300 max-w-xs mb-4">
-              Master steep Ethiopian highland ridges, collect fuel canisters & perform airborne stunts!
-            </p>
-          </div>
-
-          {/* Record Stats Matrix */}
-          <div className="w-full grid grid-cols-2 gap-2 mb-4 text-left">
-            <div className="bg-slate-900/80 rounded-2xl p-3 border border-slate-800">
-              <div className="text-[10px] text-slate-400 uppercase font-semibold">Best Distance</div>
-              <div className="text-[#70C922] font-black font-mono text-lg">{userData.bestDistance}m</div>
-            </div>
-
-            <div className="bg-slate-900/80 rounded-2xl p-3 border border-slate-800">
-              <div className="text-[10px] text-slate-400 uppercase font-semibold">High Score</div>
-              <div className="text-white font-black font-mono text-lg">{userData.highScore.toLocaleString()}</div>
-            </div>
-          </div>
-
-          {/* Upgrades Preview Bar */}
-          <div className="w-full bg-slate-900/70 p-3 rounded-2xl border border-slate-800 mb-4 text-left">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] font-bold text-slate-300 uppercase">Rover Tuning Level</span>
-              <span className="text-xs text-[#70C922] font-bold">
-                {userData.upgrades.engine + userData.upgrades.grip + userData.upgrades.suspension + userData.upgrades.fuelTank} / 40
-              </span>
-            </div>
-            <div className="grid grid-cols-4 gap-1.5">
-              {(['engine', 'grip', 'suspension', 'fuelTank'] as (keyof VehicleUpgrades)[]).map((k) => (
-                <div key={k} className="bg-slate-950 p-1.5 rounded-xl text-center border border-slate-800">
-                  <div className="text-[8px] uppercase text-slate-400 font-bold truncate">{k}</div>
-                  <div className="text-white font-black text-xs">Lv.{userData.upgrades[k]}</div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Action Buttons */}
-          <div className="w-full space-y-2.5">
-            <button
-              onClick={handleStartGame}
-              className="w-full py-3.5 rounded-2xl bg-[#70C922] hover:bg-[#5ea81b] text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-xl transition-transform active:scale-95 cursor-pointer"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>Drive Now</span>
-            </button>
-
-            <button
-              onClick={() => setGameState('garage')}
-              className="w-full py-3 rounded-2xl bg-[#0B3B70] hover:bg-[#082a52] text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer border border-[#70C922]/30"
-            >
-              <Zap className="w-4 h-4 text-[#70C922]" />
-              <span>Upgrade Garage</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 4. UPGRADE GARAGE SCREEN */}
-      {gameState === 'garage' && (
-        <div className="w-full flex-1 flex flex-col justify-between p-5 animate-in fade-in overflow-y-auto max-h-[540px]">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-lg font-black text-white">UPGRADE GARAGE</h3>
-                <p className="text-xs text-slate-400">Tune your rover to climb steeper hills</p>
-              </div>
-              <div className="flex items-center gap-1 bg-amber-500/20 px-3 py-1.5 rounded-full border border-amber-500/40 text-amber-300 font-black text-xs">
-                <Coins className="w-3.5 h-3.5" />
-                <span>{userData.coins.toLocaleString()}</span>
-              </div>
-            </div>
-
-            {/* Upgrade Cards List */}
-            <div className="space-y-2.5 mb-4">
-              {[
-                { key: 'engine' as const, title: 'Engine Power', desc: 'Increases hill climb acceleration & top speed', icon: Zap },
-                { key: 'grip' as const, title: 'Tire Grip', desc: 'Improves traction on steep mountain slopes', icon: Shield },
-                { key: 'suspension' as const, title: 'Suspension', desc: 'Dampens rough landing shock & stabilizes pitch', icon: TrendingUp },
-                { key: 'fuelTank' as const, title: 'Fuel Tank', desc: 'Expands fuel canister capacity & reduces drain', icon: Fuel },
-              ].map((item) => {
-                const currentLevel = userData.upgrades[item.key];
-                const isMax = currentLevel >= 10;
-                const cost = getUpgradeCost(currentLevel);
-                const canAfford = userData.coins >= cost && !isMax;
-                const IconComp = item.icon;
-
-                return (
-                  <div
-                    key={item.key}
-                    className="p-3 bg-slate-900/80 rounded-2xl border border-slate-800 flex items-center justify-between"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-[#0B3B70] flex items-center justify-center text-[#70C922]">
-                        <IconComp className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <div className="text-white font-extrabold text-xs flex items-center gap-1.5">
-                          <span>{item.title}</span>
-                          <span className="text-[10px] text-[#70C922] font-mono">Lv.{currentLevel}/10</span>
-                        </div>
-                        <div className="text-[10px] text-slate-400">{item.desc}</div>
-                        {/* Progress Pips */}
-                        <div className="flex gap-1 mt-1.5">
-                          {Array.from({ length: 10 }).map((_, i) => (
-                            <div
-                              key={i}
-                              className={`h-1.5 w-3 rounded-full ${
-                                i < currentLevel ? 'bg-[#70C922]' : 'bg-slate-800'
-                              }`}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div>
-                      {isMax ? (
-                        <div className="px-3 py-1.5 rounded-xl bg-slate-800 text-slate-400 font-bold text-xs">
-                          MAX
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => handlePurchaseUpgrade(item.key)}
-                          disabled={!canAfford}
-                          className={`px-3 py-1.5 rounded-xl font-black text-xs flex items-center gap-1 transition-all cursor-pointer ${
-                            canAfford
-                              ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-md active:scale-95'
-                              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                          }`}
-                        >
-                          <Coins className="w-3 h-3" />
-                          <span>{cost}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <button
-              onClick={handleStartGame}
-              className="w-full py-3 rounded-2xl bg-[#70C922] hover:bg-[#5ea81b] text-slate-950 font-black text-sm flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>Test Drive</span>
-            </button>
-            <button
-              onClick={() => setGameState('menu')}
-              className="w-full py-2 text-xs text-slate-400 hover:text-white font-semibold cursor-pointer"
-            >
-              Back to Main Menu
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 5. ACTIVE DRIVING CANVAS & TOUCH PEDALS */}
-      {gameState === 'playing' && (
-        <div className="relative w-full flex-1 flex flex-col justify-between overflow-hidden bg-slate-950 min-h-[460px]">
-          {/* HTML5 Canvas */}
-          <canvas
-            ref={canvasRef}
-            width={440}
-            height={360}
-            className="w-full h-[360px] block bg-[#020d1c]"
-          />
-
-          {/* Stunt Popups Overlay */}
-          <div className="absolute top-4 left-0 right-0 pointer-events-none flex flex-col items-center gap-1 z-30">
-            {activeStunts.map((stunt) => (
-              <div
-                key={stunt.id}
-                className="px-3 py-1 rounded-full bg-amber-400 text-slate-950 font-black font-mono text-xs shadow-lg animate-in zoom-in-75 duration-150 flex items-center gap-1"
-              >
-                <Flame className="w-3.5 h-3.5 fill-current" />
-                <span>{stunt.name} +{stunt.points}</span>
-              </div>
-            ))}
-          </div>
-
-          {/* ON-SCREEN TOUCH / CLICK PEDALS */}
-          <div className="relative z-20 w-full grid grid-cols-2 gap-3 p-3 bg-gradient-to-t from-[#05234A] to-transparent">
-            {/* BRAKE / TILT BACK */}
-            <button
-              onPointerDown={(e) => {
-                e.preventDefault();
-                brakePressedRef.current = true;
-              }}
-              onPointerUp={(e) => {
-                e.preventDefault();
-                brakePressedRef.current = false;
-              }}
-              onPointerLeave={() => {
-                brakePressedRef.current = false;
-              }}
-              className="h-16 rounded-2xl bg-gradient-to-b from-rose-900/80 to-slate-900/90 border-2 border-rose-600/60 active:scale-95 active:bg-rose-600/40 flex flex-col items-center justify-center transition-transform cursor-pointer shadow-lg select-none touch-none"
-            >
-              <span className="text-white font-black text-sm uppercase tracking-wider">
-                BRAKE / TILT
-              </span>
-              <span className="text-[9px] text-rose-300 font-mono font-semibold">
-                [LEFT / A]
-              </span>
-            </button>
-
-            {/* GAS / ACCELERATE */}
-            <button
-              onPointerDown={(e) => {
-                e.preventDefault();
-                gasPressedRef.current = true;
-              }}
-              onPointerUp={(e) => {
-                e.preventDefault();
-                gasPressedRef.current = false;
-              }}
-              onPointerLeave={() => {
-                gasPressedRef.current = false;
-              }}
-              className="h-16 rounded-2xl bg-gradient-to-b from-emerald-900/80 to-slate-900/90 border-2 border-[#70C922] active:scale-95 active:bg-[#70C922]/40 flex flex-col items-center justify-center transition-transform cursor-pointer shadow-lg select-none touch-none"
-            >
-              <span className="text-white font-black text-sm uppercase tracking-wider">
-                GAS / ACCEL
-              </span>
-              <span className="text-[9px] text-emerald-300 font-mono font-semibold">
-                [RIGHT / D]
-              </span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* 6. GAME OVER / RESULTS MODAL */}
-      {gameState === 'game_over' && (
-        <div className="absolute inset-0 z-40 bg-gradient-to-b from-[#0B3B70] via-[#05234A] to-[#020d1c] flex flex-col items-center justify-center p-6 text-center animate-in zoom-in-95">
+      {/* ========================================================================= */}
+      {/* 2. SECONDARY LIVE HUD: Distance, Coins, Fuel Meter, Speedometer           */}
+      {/* ========================================================================= */}
+      {status === 'playing' && (
+        <div className="absolute top-14 inset-x-3 sm:inset-x-5 z-20 flex items-center justify-between pointer-events-none">
           
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider mb-2 border bg-rose-500/20 border-rose-500/50 text-rose-400">
-            <AlertCircle className="w-4 h-4" />
-            <span>{crashReason === 'flipped' ? 'Vehicle Flipped Over!' : 'Out of Fuel!'}</span>
-          </div>
-
-          {currentDistance >= userData.bestDistance && currentDistance > 0 && (
-            <div className="mb-2 px-3 py-1 rounded-xl bg-amber-500/20 border border-amber-500/50 text-amber-300 font-black text-xs flex items-center gap-1.5 animate-pulse">
-              <Award className="w-3.5 h-3.5" />
-              <span>NEW DISTANCE RECORD!</span>
+          {/* Distance & Coins Pill */}
+          <div className="flex items-center gap-2">
+            <div className="px-3 py-1.5 rounded-xl bg-slate-950/80 backdrop-blur-sm border border-slate-800/80 text-white font-mono text-xs flex items-center gap-1.5 shadow-lg">
+              <span className="text-[10px] text-slate-400 uppercase font-sans font-bold">DIST:</span>
+              <span className="text-[#8BCB3D] font-black">{distanceMeters}m</span>
             </div>
-          )}
 
-          {/* Distance */}
-          <div className="text-4xl sm:text-5xl font-black text-white font-mono tracking-tight mb-1">
-            {currentDistance}m
-          </div>
-          <div className="text-xs text-slate-300 uppercase tracking-widest font-semibold mb-4">
-            Distance Traveled
+            <div className="px-3 py-1.5 rounded-xl bg-slate-950/80 backdrop-blur-sm border border-slate-800/80 text-amber-400 font-mono text-xs flex items-center gap-1.5 shadow-lg">
+              <Coins className="w-3.5 h-3.5 fill-amber-400" />
+              <span className="font-black text-white">{coinsCount}</span>
+            </div>
           </div>
 
-          {/* Breakdown Matrix */}
-          <div className="w-full max-w-xs grid grid-cols-2 gap-2 mb-4 text-left">
-            <div className="bg-slate-900/80 rounded-2xl p-2.5 border border-slate-800">
-              <div className="text-[9px] text-amber-400 uppercase font-bold flex items-center gap-1">
-                <Coins className="w-3 h-3" />
-                <span>Coins Collected</span>
+          {/* Fuel Gauge & Speedometer */}
+          <div className="flex items-center gap-2">
+            {/* Speedometer */}
+            <div className="px-2.5 py-1.5 rounded-xl bg-slate-950/80 backdrop-blur-sm border border-slate-800/80 text-cyan-300 font-mono text-xs font-black shadow-lg">
+              {currentSpeedKmh} <span className="text-[9px] font-sans font-semibold text-slate-400">KM/H</span>
+            </div>
+
+            {/* Fuel Bar */}
+            <div className="w-24 sm:w-32 bg-slate-950/80 backdrop-blur-sm border border-slate-800/80 rounded-xl p-1.5 flex items-center gap-1.5 shadow-lg">
+              <Fuel className={`w-3.5 h-3.5 shrink-0 ${fuelPercent <= 20 ? 'text-rose-500 animate-pulse' : 'text-[#8BCB3D]'}`} />
+              <div className="flex-1 h-2 rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-150 ${
+                    fuelPercent > 45
+                      ? 'bg-[#8BCB3D]'
+                      : fuelPercent > 20
+                      ? 'bg-amber-400'
+                      : 'bg-rose-500 animate-pulse'
+                  }`}
+                  style={{ width: `${fuelPercent}%` }}
+                />
               </div>
-              <div className="text-amber-300 font-black font-mono text-base">+{currentCoins}</div>
-            </div>
-
-            <div className="bg-slate-900/80 rounded-2xl p-2.5 border border-slate-800">
-              <div className="text-[9px] text-[#70C922] uppercase font-bold flex items-center gap-1">
-                <Flame className="w-3 h-3" />
-                <span>Stunt Points</span>
-              </div>
-              <div className="text-[#70C922] font-black font-mono text-base">+{stuntScore}</div>
             </div>
           </div>
+        </div>
+      )}
 
-          {/* Action Buttons */}
-          <div className="w-full max-w-xs space-y-2">
+      {/* ========================================================================= */}
+      {/* 3. 3D WEBGL VIEWPORT CONTAINER                                            */}
+      {/* ========================================================================= */}
+      <div className="relative w-full flex-1 min-h-[440px] bg-slate-950 overflow-hidden">
+        
+        {/* Three.js DOM Container */}
+        <div ref={mountRef} className="w-full h-full absolute inset-0 cursor-grab active:cursor-grabbing" />
+
+        {/* OVERTURN WARNING */}
+        {isOverturned && status === 'playing' && (
+          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-2xl bg-rose-600/90 text-white font-black text-xs uppercase tracking-wider flex items-center gap-2 shadow-2xl border-2 border-white animate-bounce pointer-events-none">
+            <AlertTriangle className="w-4 h-4 fill-current" />
+            <span>WARNING: VEHICLE OVERTURNED!</span>
+          </div>
+        )}
+
+        {/* LOW FUEL WARNING */}
+        {fuelPercent <= 15 && fuelPercent > 0 && status === 'playing' && (
+          <div className="absolute top-14 left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-xl bg-amber-500/90 text-slate-950 font-black text-[11px] uppercase tracking-wider flex items-center gap-1.5 shadow-lg animate-pulse pointer-events-none">
+            <Fuel className="w-3.5 h-3.5 fill-current" />
+            <span>LOW FUEL! GRAB A JERRYCAN</span>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* 4. GAME START OVERLAY ("HILL CLIMB", "READY?", "[ START DRIVE ]")          */}
+        {/* ========================================================================= */}
+        {status === 'start_screen' && (
+          <div className="absolute inset-0 z-40 bg-slate-950/70 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-in fade-in">
+            <div className="w-16 h-16 rounded-3xl bg-gradient-to-tr from-[#1688C9] to-[#8BCB3D] text-white flex items-center justify-center mb-3 shadow-2xl border-2 border-white/20">
+              <span className="font-black text-2xl tracking-tighter">3D</span>
+            </div>
+            
+            <h2 className="text-3xl sm:text-4xl font-black text-white tracking-tight mb-1">
+              HILL CLIMB
+            </h2>
+            <p className="text-sm font-bold text-cyan-300 uppercase tracking-widest mb-6">
+              READY?
+            </p>
+
             <button
               onClick={handleStartGame}
-              className="w-full py-3.5 rounded-2xl bg-[#70C922] hover:bg-[#5ea81b] text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-xl transition-transform active:scale-95 cursor-pointer"
+              className="w-full max-w-xs py-4 rounded-2xl bg-[#8BCB3D] hover:bg-[#7cb736] text-slate-950 font-black text-base uppercase tracking-wider flex items-center justify-center gap-3 shadow-[0_0_25px_rgba(139,203,61,0.6)] transition-all transform hover:scale-105 active:scale-95 cursor-pointer border-2 border-white"
             >
-              <RotateCcw className="w-4 h-4" />
-              <span>Drive Again</span>
+              <Play className="w-5 h-5 fill-current" />
+              <span>START DRIVE</span>
+            </button>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* 5. COUNTDOWN OVERLAY (3 -> 2 -> 1 -> GO)                                  */}
+        {/* ========================================================================= */}
+        {status === 'countdown' && (
+          <div className="absolute inset-0 z-40 bg-slate-950/40 flex flex-col items-center justify-center p-6 text-center pointer-events-none">
+            <div
+              key={countdownText}
+              className="text-7xl sm:text-8xl font-black text-white font-mono tracking-tighter drop-shadow-[0_4px_20px_rgba(0,0,0,0.8)] animate-in zoom-in-50 duration-200"
+            >
+              {countdownText}
+            </div>
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* 6. ETHIOFANTASY 3D DRIVING PEDAL CONTROLS (BRAKE ON LEFT, GAS ON RIGHT)   */}
+        {/* ========================================================================= */}
+        {status === 'playing' && (
+          <div className="absolute bottom-3 inset-x-3 sm:inset-x-6 flex items-end justify-between gap-6 z-30 pointer-events-auto select-none touch-none">
+            
+            {/* LEFT SIDE: BRAKE CONTROL (#071B2D Deep Navy, #FFD54F Gold trim, White label) */}
+            <div className="flex-1 max-w-[155px] sm:max-w-[175px] flex flex-col items-center">
+              {/* Mechanical Linkage Bracket */}
+              <div className="w-6 h-3.5 bg-gradient-to-b from-[#071B2D] to-slate-800 rounded-t border-t border-x border-amber-400/30 -mb-1 z-0 shadow-inner" />
+              
+              <button
+                id="brake-pedal-btn"
+                onPointerDown={handleBrakeStart}
+                onPointerUp={handleBrakeEnd}
+                onPointerCancel={handleBrakeEnd}
+                onPointerLeave={handleBrakeEnd}
+                onTouchStart={handleBrakeStart}
+                onTouchEnd={handleBrakeEnd}
+                onTouchCancel={handleBrakeEnd}
+                onMouseDown={handleBrakeStart}
+                onMouseUp={handleBrakeEnd}
+                style={{
+                  transform: isBrakeActive
+                    ? 'perspective(450px) rotateX(16deg) translateY(5px) scale(0.96)'
+                    : 'perspective(450px) rotateX(0deg) translateY(0px) scale(1)',
+                  transition: 'transform 0.06s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.06s ease',
+                }}
+                className={`relative z-10 w-full h-22 sm:h-24 rounded-2xl p-2.5 flex flex-col items-center justify-between border-2 shadow-2xl cursor-pointer select-none touch-none active:outline-none ${
+                  isBrakeActive
+                    ? 'bg-gradient-to-b from-[#071B2D] via-rose-950 to-[#030c14] border-rose-500 shadow-[0_0_28px_rgba(244,63,94,0.7)] ring-2 ring-rose-500/50'
+                    : 'bg-gradient-to-b from-[#0d2842] via-[#071B2D] to-[#030c14] border-[#FFD54F]/60 hover:border-[#FFD54F] shadow-[0_10px_24px_rgba(0,0,0,0.9)]'
+                }`}
+                aria-label="Vehicle Brake"
+              >
+                {/* Gold Bezel Top Rivets */}
+                <div className="w-full flex items-center justify-between px-1.5 pt-0.5">
+                  <div className="w-2.5 h-2.5 rounded-full bg-gradient-to-tr from-[#FFD54F] to-amber-200 shadow-inner border border-amber-600/60" />
+                  <div className="w-2.5 h-2.5 rounded-full bg-gradient-to-tr from-[#FFD54F] to-amber-200 shadow-inner border border-amber-600/60" />
+                </div>
+
+                {/* Grooved Anti-Slip Brake Treads */}
+                <div className="w-full flex flex-col gap-1.5 px-1.5 my-0.5">
+                  {[0, 1, 2].map((idx) => (
+                    <div
+                      key={idx}
+                      className={`h-2.5 rounded-md flex items-center justify-center border transition-colors ${
+                        isBrakeActive
+                          ? 'bg-rose-950/70 border-rose-500/40 shadow-[inset_0_1px_3px_rgba(0,0,0,0.8)]'
+                          : 'bg-[#051421] border-[#FFD54F]/20 shadow-[inset_0_1px_3px_rgba(0,0,0,0.9)]'
+                      }`}
+                    >
+                      <div className={`w-4/5 h-[1.5px] rounded-full transition-colors ${
+                        isBrakeActive ? 'bg-rose-400/80' : 'bg-slate-500/50'
+                      }`} />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Label: BRAKE */}
+                <div className="w-full flex items-center justify-center pb-0.5">
+                  <span className={`text-xs sm:text-sm font-black tracking-widest uppercase font-mono transition-colors ${
+                    isBrakeActive ? 'text-rose-400' : 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]'
+                  }`}>
+                    BRAKE
+                  </span>
+                </div>
+              </button>
+            </div>
+
+            {/* RIGHT SIDE: GAS CONTROL (#071B2D Deep Navy, #00C853 Green, #FFD54F Gold trim, White label) */}
+            <div className="flex-1 max-w-[155px] sm:max-w-[175px] flex flex-col items-center">
+              {/* Mechanical Accelerator Arm */}
+              <div className="w-5 h-4 bg-gradient-to-b from-[#071B2D] to-slate-800 rounded-t border-t border-x border-[#00C853]/40 -mb-1 z-0 shadow-inner" />
+              
+              <button
+                id="gas-pedal-btn"
+                onPointerDown={handleGasStart}
+                onPointerUp={handleGasEnd}
+                onPointerCancel={handleGasEnd}
+                onPointerLeave={handleGasEnd}
+                onTouchStart={handleGasStart}
+                onTouchEnd={handleGasEnd}
+                onTouchCancel={handleGasEnd}
+                onMouseDown={handleGasStart}
+                onMouseUp={handleGasEnd}
+                style={{
+                  transform: isGasActive
+                    ? 'perspective(450px) rotateX(20deg) translateY(6px) scale(0.96)'
+                    : 'perspective(450px) rotateX(0deg) translateY(0px) scale(1)',
+                  transition: 'transform 0.06s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.06s ease',
+                }}
+                className={`relative z-10 w-full h-24 sm:h-26 rounded-2xl p-2.5 flex flex-col items-center justify-between border-2 shadow-2xl cursor-pointer select-none touch-none active:outline-none ${
+                  isGasActive
+                    ? 'bg-gradient-to-b from-[#071B2D] via-emerald-950 to-[#030c14] border-[#00C853] shadow-[0_0_30px_rgba(0,200,83,0.75)] ring-2 ring-[#00C853]/50'
+                    : 'bg-gradient-to-b from-[#0d2842] via-[#071B2D] to-[#030c14] border-[#00C853]/70 hover:border-[#00C853] shadow-[0_10px_24px_rgba(0,0,0,0.9)]'
+                }`}
+                aria-label="Vehicle Gas Accelerator"
+              >
+                {/* Gold Bezel Top Rivets */}
+                <div className="w-full flex items-center justify-between px-1.5 pt-0.5">
+                  <div className="w-2.5 h-2.5 rounded-full bg-gradient-to-tr from-[#FFD54F] to-amber-200 shadow-inner border border-amber-600/60" />
+                  <div className="w-2.5 h-2.5 rounded-full bg-gradient-to-tr from-[#FFD54F] to-amber-200 shadow-inner border border-amber-600/60" />
+                </div>
+
+                {/* Vertical Accelerator Dual-Column Grip Slots */}
+                <div className="w-full grid grid-cols-2 gap-1.5 px-1.5 my-0.5">
+                  {[0, 1, 2, 3].map((idx) => (
+                    <div
+                      key={idx}
+                      className={`h-2.5 rounded-md flex items-center justify-center border transition-colors ${
+                        isGasActive
+                          ? 'bg-emerald-950/80 border-[#00C853]/50 shadow-[inset_0_1px_3px_rgba(0,0,0,0.8)]'
+                          : 'bg-[#051421] border-[#00C853]/20 shadow-[inset_0_1px_3px_rgba(0,0,0,0.9)]'
+                      }`}
+                    >
+                      <div className={`w-3/5 h-[1.5px] rounded-full transition-colors ${
+                        isGasActive ? 'bg-[#00C853]' : 'bg-slate-500/50'
+                      }`} />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Label: GAS */}
+                <div className="w-full flex items-center justify-center pb-0.5">
+                  <span className={`text-xs sm:text-sm font-black tracking-widest uppercase font-mono transition-colors ${
+                    isGasActive ? 'text-[#00C853]' : 'text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]'
+                  }`}>
+                    GAS
+                  </span>
+                </div>
+              </button>
+            </div>
+
+          </div>
+        )}
+      </div>
+
+      {/* ========================================================================= */}
+      {/* 7. PAUSE MODAL                                                            */}
+      {/* ========================================================================= */}
+      {status === 'paused' && (
+        <div className="absolute inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center animate-in fade-in">
+          <div className="w-14 h-14 rounded-2xl bg-[#1688C9] text-white flex items-center justify-center mb-3 shadow-xl">
+            <Pause className="w-7 h-7" />
+          </div>
+          <h3 className="text-xl font-black text-white mb-1">Drive Paused</h3>
+          <p className="text-xs text-slate-300 mb-5">
+            Distance: {distanceMeters}m • Coins: {coinsCount} • Score: {normalizedScore} PTS
+          </p>
+
+          <div className="w-full max-w-xs space-y-2.5">
+            <button
+              onClick={() => {
+                setStatus('playing');
+                HillRiderAudio.startEngine();
+                lastTimeRef.current = performance.now();
+              }}
+              className="w-full py-3 rounded-xl bg-[#8BCB3D] hover:bg-[#7cb736] text-slate-950 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-transform active:scale-95 cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>Resume Driving</span>
             </button>
 
             <button
-              onClick={() => setGameState('garage')}
-              className="w-full py-2.5 rounded-2xl bg-[#0B3B70] hover:bg-[#082a52] text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer border border-[#70C922]/30"
+              onClick={handleRestartRun}
+              className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
-              <Zap className="w-3.5 h-3.5 text-[#70C922]" />
-              <span>Upgrade Garage ({userData.coins} Coins)</span>
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Restart Run</span>
             </button>
 
             <button
               onClick={onExit}
-              className="w-full py-1.5 text-xs text-slate-400 hover:text-white font-semibold cursor-pointer"
+              className="w-full py-2 text-xs text-slate-400 hover:text-white font-semibold transition-colors cursor-pointer"
             >
-              Back to Games Portal
+              Exit to Arcade
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 8. FINAL RESULTS SCREEN (DISTANCE, COINS, SCORE, TOURNAMENT POINTS)      */}
+      {/* ========================================================================= */}
+      {status === 'game_over' && (
+        <div className="absolute inset-0 z-50 bg-gradient-to-b from-[#1688C9] via-[#0b517b] to-[#02142B] flex flex-col items-center justify-center p-5 text-center animate-in zoom-in-95 overflow-y-auto">
+          
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#8BCB3D]/20 border border-[#8BCB3D]/50 text-[#8BCB3D] text-xs font-black uppercase tracking-wider mb-2">
+            <Award className="w-4 h-4" />
+            <span>
+              {crashReason === 'time_up'
+                ? "TIME'S UP! (2:00)"
+                : crashReason === 'out_of_fuel'
+                ? 'OUT OF FUEL'
+                : crashReason === 'off_road'
+                ? 'OFF ROAD / CRASHED'
+                : 'VEHICLE FLIPPED'}
+            </span>
+          </div>
+
+          {normalizedScore >= userData.bestScore && normalizedScore > 0 && (
+            <div className="mb-2 px-3 py-1 rounded-xl bg-amber-500/20 border border-amber-500/50 text-amber-300 font-black text-xs flex items-center gap-1.5 animate-pulse">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>NEW PERSONAL BEST SCORE!</span>
+            </div>
+          )}
+
+          {/* FINAL SCORE (Clamped to 400 PTS) */}
+          <div className="text-4xl sm:text-5xl font-black text-white font-mono tracking-tight mb-0.5">
+            {normalizedScore}
+          </div>
+          <div className="text-[11px] text-slate-300 uppercase tracking-widest font-semibold mb-4">
+            FINAL SCORE
+          </div>
+
+          {/* Performance Matrix */}
+          <div className="w-full max-w-xs grid grid-cols-2 gap-2 mb-4 text-left">
+            <div className="bg-slate-900/80 rounded-xl p-2.5 border border-slate-800">
+              <div className="text-[9px] text-slate-400 uppercase font-semibold">DISTANCE</div>
+              <div className="text-[#8BCB3D] font-black font-mono text-sm sm:text-base">
+                {distanceMeters}m
+              </div>
+            </div>
+
+            <div className="bg-slate-900/80 rounded-xl p-2.5 border border-slate-800">
+              <div className="text-[9px] text-slate-400 uppercase font-semibold">COINS COLLECTED</div>
+              <div className="text-amber-400 font-black font-mono text-sm sm:text-base flex items-center gap-1">
+                <Coins className="w-3.5 h-3.5 fill-amber-400" />
+                <span>+{coinsCount}</span>
+              </div>
+            </div>
+
+            <div className="bg-slate-900/80 rounded-xl p-2.5 border border-slate-800">
+              <div className="text-[9px] text-slate-400 uppercase font-semibold">BEST DISTANCE</div>
+              <div className="text-cyan-400 font-black font-mono text-sm sm:text-base">
+                {Math.max(distanceMeters, userData.bestDistance)}m
+              </div>
+            </div>
+
+            <div className="bg-slate-900/80 rounded-xl p-2.5 border border-slate-800">
+              <div className="text-[9px] text-slate-400 uppercase font-semibold">BEST SCORE</div>
+              <div className="text-amber-300 font-black font-mono text-sm sm:text-base">
+                {Math.max(normalizedScore, userData.bestScore)} PTS
+              </div>
+            </div>
+
+            <div className="col-span-2 bg-slate-900/80 rounded-xl p-2.5 border border-slate-800 flex items-center justify-between">
+              <div>
+                <div className="text-[9px] text-slate-400 uppercase font-semibold">TOURNAMENT POINTS</div>
+                <div className="text-[#8BCB3D] font-black font-mono text-sm sm:text-base">
+                  +{normalizedScore} PTS
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-[9px] text-slate-400 uppercase font-semibold">TOTAL RUNS</div>
+                <div className="text-slate-300 font-black font-mono text-sm sm:text-base">
+                  #{userData.totalRuns + 1}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Action Buttons: PLAY AGAIN, EXIT */}
+          <div className="w-full max-w-xs space-y-2">
+            <button
+              onClick={handleRestartRun}
+              className="w-full py-3 rounded-xl bg-[#8BCB3D] hover:bg-[#68a81b] text-slate-950 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-xl transition-transform active:scale-95 cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>PLAY AGAIN</span>
+            </button>
+
+            <button
+              onClick={onExit}
+              className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs uppercase tracking-wider transition-colors cursor-pointer"
+            >
+              EXIT
             </button>
           </div>
         </div>
@@ -1122,3 +1210,5 @@ export const HillRiderGame: React.FC<HillRiderGameProps> = ({
     </div>
   );
 };
+
+export default HillRiderGame;

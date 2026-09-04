@@ -54,6 +54,7 @@ export const GameDetailPage: React.FC<GameDetailPageProps> = ({
     if (key.includes('knowledge') || key.includes('trivia')) return <BookOpen className="w-4 h-4" />;
     if (key.includes('music') || key.includes('rhythm')) return <Music className="w-4 h-4" />;
     if (key.includes('racing') || key.includes('speed')) return <Car className="w-4 h-4" />;
+    if (key.includes('arcade') || key.includes('balloon') || key.includes('reflex')) return <Sparkles className="w-4 h-4" />;
     if (key.includes('sport') || key.includes('archery')) return <Target className="w-4 h-4" />;
     return <Gamepad2 className="w-4 h-4" />;
   };

@@ -15,7 +15,7 @@ export interface AuthResponse {
 
 export const AuthService = {
   /**
-   * Request OTP code via EthioTelecom SMS gateway
+   * Request 6-digit OTP code via EthioTelecom SMS gateway
    */
   async requestOtp(phoneNumber: string): Promise<{ success: boolean; message: string; demoOtp: string }> {
     // Validate Ethiopian phone format
@@ -30,37 +30,47 @@ export const AuthService = {
       };
     }
 
-    // Generate fixed/demo OTP for developer convenience
-    const demoOtp = '1234';
+    // Generate fixed 6-digit demo OTP for immediate testing
+    const demoOtp = '123456';
     
     return new Promise((resolve) => {
       setTimeout(() => {
         resolve({
           success: true,
-          message: `SMS Verification code sent to ${phoneNumber}. [Demo OTP: 1234]`,
+          message: `SMS Verification code sent to ${phoneNumber}. [Demo OTP: 123456]`,
           demoOtp,
         });
-      }, 600);
+      }, 500);
     });
   },
 
   /**
-   * Verify OTP and log in / register account
+   * Verify 6-digit OTP and log in
    */
   async verifyOtp(phoneNumber: string, otp: string): Promise<AuthResponse> {
-    if (otp !== '1234' && otp.length !== 4) {
+    const trimmedOtp = otp.trim();
+    if (trimmedOtp !== '123456' && trimmedOtp.length !== 6) {
       return {
         success: false,
-        message: 'Invalid verification code. Use demo code 1234.',
+        message: 'Invalid 6-digit verification code. Please use demo code 123456.',
       };
     }
 
     const current = StorageService.getProfile();
+    // Clean and normalize phone number (e.g. 0912345678)
+    let normalizedPhone = phoneNumber.replace(/\D/g, '');
+    if (normalizedPhone.startsWith('251')) {
+      normalizedPhone = '0' + normalizedPhone.slice(3);
+    }
+    if (!normalizedPhone.startsWith('0') && (normalizedPhone.startsWith('9') || normalizedPhone.startsWith('7'))) {
+      normalizedPhone = '0' + normalizedPhone;
+    }
+    if (!normalizedPhone) normalizedPhone = '0912345678';
+
     const updated: UserProfile = {
       ...current,
-      phoneNumber: phoneNumber,
+      phoneNumber: normalizedPhone,
       isRegistered: true,
-      displayName: current.displayName === 'Guest Player' ? `Player_${phoneNumber.slice(-4)}` : current.displayName,
       telebirrLinked: true,
     };
 
@@ -68,7 +78,7 @@ export const AuthService = {
 
     return {
       success: true,
-      message: 'Successfully logged in to EthioTelecom TelePlay Hub.',
+      message: 'Successfully authenticated with EthioTelecom.',
       profile: updated,
     };
   },
@@ -80,8 +90,8 @@ export const AuthService = {
     const current = StorageService.getProfile();
     const updated: UserProfile = {
       ...current,
-      phoneNumber: '+251 91 142 8890',
-      displayName: 'Abebe_TeleBirr',
+      phoneNumber: '0911428890',
+      displayName: 'EthioTelecom Gamer',
       isRegistered: true,
       telebirrLinked: true,
       telebirrBalance: Math.max(current.telebirrBalance, 250),
@@ -97,40 +107,9 @@ export const AuthService = {
   },
 
   /**
-   * Sign out and revert to guest profile
+   * Sign out and clear authenticated session
    */
   signOut(): UserProfile {
-    const guest: UserProfile = {
-      id: 'usr_guest_' + Math.random().toString(36).substring(2, 7),
-      phoneNumber: '',
-      displayName: 'Guest Player',
-      avatarId: 'avatar_runner',
-      isRegistered: false,
-      telebirrLinked: false,
-      telebirrBalance: 0,
-      coins: 100,
-      xp: 0,
-      level: 1,
-      energy: 5,
-      maxEnergy: 5,
-      lastEnergyRefillTimestamp: Date.now(),
-      subscription: {
-        plan: 'free',
-        isActive: false,
-        autoRenew: false,
-      },
-      streak: {
-        current: 1,
-        lastClaimedDate: '',
-        hasClaimedToday: false,
-      },
-      highScores: {},
-      achievements: [],
-      matchesPlayed: 0,
-      trophiesCount: 0,
-    };
-
-    StorageService.saveProfile(guest);
-    return guest;
+    return StorageService.clearSession();
   }
 };

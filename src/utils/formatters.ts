@@ -28,42 +28,28 @@ export function formatEthiopianPhone(phone: string): string {
 }
 
 export function maskPhoneNumber(phone: string): string {
-  if (!phone) return '0911*****23';
-  const cleaned = phone.replace(/[^0-9+]/g, '');
+  if (!phone) return '0912*****678';
+  let cleaned = phone.replace(/\D/g, '');
   
-  if (cleaned.startsWith('+251')) {
-    const digits = cleaned.slice(4);
-    if (digits.length >= 7) {
-      const prefix = '+251' + digits.slice(0, 2);
-      const suffix = digits.slice(-2);
-      return `${prefix}*****${suffix}`;
-    }
-  } else if (cleaned.startsWith('251')) {
-    const digits = cleaned.slice(3);
-    if (digits.length >= 7) {
-      const prefix = '+251' + digits.slice(0, 2);
-      const suffix = digits.slice(-2);
-      return `${prefix}*****${suffix}`;
-    }
-  } else if (cleaned.startsWith('09') || cleaned.startsWith('07')) {
-    if (cleaned.length >= 8) {
-      const prefix = cleaned.slice(0, 4);
-      const suffix = cleaned.slice(-2);
-      return `${prefix}*****${suffix}`;
-    }
-  } else if (cleaned.startsWith('9') || cleaned.startsWith('7')) {
-    const full = '0' + cleaned;
-    const prefix = full.slice(0, 4);
-    const suffix = full.slice(-2);
+  if (cleaned.startsWith('251')) {
+    cleaned = '0' + cleaned.slice(3);
+  }
+  if (!cleaned.startsWith('0') && (cleaned.startsWith('9') || cleaned.startsWith('7'))) {
+    cleaned = '0' + cleaned;
+  }
+  
+  // Standard Ethiopian mobile number: 10 digits (e.g. 0912345678 or 0712345678)
+  if (cleaned.length === 10) {
+    const prefix = cleaned.slice(0, 4); // '0912'
+    const suffix = cleaned.slice(-3);   // '678'
+    return `${prefix}*****${suffix}`;
+  } else if (cleaned.length > 7) {
+    const prefix = cleaned.slice(0, 4);
+    const suffix = cleaned.slice(-3);
     return `${prefix}*****${suffix}`;
   }
   
-  if (phone.length >= 7) {
-    const pre = phone.slice(0, 4);
-    const suf = phone.slice(-2);
-    return `${pre}*****${suf}`;
-  }
-  return '0911*****23';
+  return '0912*****678';
 }
 
 export function formatTimeRemaining(ms: number): string {

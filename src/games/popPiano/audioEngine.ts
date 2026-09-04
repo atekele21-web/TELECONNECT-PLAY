@@ -1,14 +1,12 @@
 /**
- * Pop Piano - Polyphonic Acoustic Synth & Rhythm Audio Engine
- * 
- * Generates natural harmonic piano tones and sound effects using zero-latency Web Audio API.
- * Ensures 100% offline royalty-free playback with zero audio/visual drift.
+ * Pop Piano - Polyphonic Acoustic Piano Synthesizer
+ * Zero-latency Web Audio API implementation with rich harmonics, hammer attack, and voice management.
  */
 
-// Note Pitch to Frequency (Hz) Reference Map
+// Note Pitch to Frequency (Hz)
 export const NOTE_FREQUENCIES: Record<string, number> = {
   // Octave 3
-  'C3': 130.81, 'D3': 146.83, 'E3': 164.81, 'F3': 174.61, 'G3': 196.00, 'A3': 220.00, 'B3': 246.94,
+  'G3': 196.00, 'G#3': 207.65, 'A3': 220.00, 'A#3': 233.08, 'B3': 246.94,
   // Octave 4 (Middle C)
   'C4': 261.63, 'C#4': 277.18, 'D4': 293.66, 'D#4': 311.13, 'E4': 329.63, 'F4': 349.23,
   'F#4': 369.99, 'G4': 392.00, 'G#4': 415.30, 'A4': 440.00, 'A#4': 466.16, 'B4': 493.88,
@@ -16,13 +14,16 @@ export const NOTE_FREQUENCIES: Record<string, number> = {
   'C5': 523.25, 'C#5': 554.37, 'D5': 587.33, 'D#5': 622.25, 'E5': 659.25, 'F5': 698.46,
   'F#5': 739.99, 'G5': 783.99, 'G#5': 830.61, 'A5': 880.00, 'A#5': 932.33, 'B5': 987.77,
   // Octave 6
-  'C6': 1046.50, 'D6': 1174.66, 'E6': 1318.51, 'G6': 1567.98,
+  'C6': 1046.50, 'C#6': 1108.73, 'D6': 1174.66, 'D#6': 1244.51, 'E6': 1318.51, 'F6': 1396.91,
+  'G6': 1567.98, 'A6': 1760.00, 'B6': 1975.53, 'C7': 2093.00,
 };
 
 export class PianoSynth {
   private static ctx: AudioContext | null = null;
   private static isMuted: boolean = false;
   private static masterGain: GainNode | null = null;
+  private static activeVoicesCount: number = 0;
+  private static readonly MAX_CONCURRENT_VOICES = 8;
 
   public static init() {
     if (typeof window === 'undefined') return;
@@ -52,28 +53,33 @@ export class PianoSynth {
   }
 
   /**
-   * Plays a rich acoustic piano note with realistic hammer attack and harmonic decay
+   * Plays a physical acoustic piano tone with realistic hammer strike and harmonic decay
    */
-  public static playPianoNote(freq: number, durationSeconds: number = 1.2, velocity: number = 0.9) {
+  public static playPianoNote(freq: number, durationSeconds: number = 1.2, velocity: number = 0.95) {
     if (this.isMuted) return;
     this.init();
     const ctx = this.ctx;
     if (!ctx || !this.masterGain) return;
 
+    if (this.activeVoicesCount > this.MAX_CONCURRENT_VOICES) {
+      return; // prevent unbounded voice accumulation
+    }
+
     try {
       const now = ctx.currentTime;
+      this.activeVoicesCount++;
 
-      // 1. Primary Fundamental Oscillator (Warm Sine)
+      // 1. Fundamental Harmonic (Sine)
       const osc1 = ctx.createOscillator();
       osc1.type = 'sine';
       osc1.frequency.setValueAtTime(freq, now);
 
-      // 2. Harmonic Overtone Oscillator (Triangle with octave overtone)
+      // 2. Bright Second Harmonic (Triangle for acoustic sparkle)
       const osc2 = ctx.createOscillator();
       osc2.type = 'triangle';
       osc2.frequency.setValueAtTime(freq * 2, now);
 
-      // 3. Subtle Sub-harmonics for body warmth
+      // 3. Sub-harmonic Body (Sine)
       const osc3 = ctx.createOscillator();
       osc3.type = 'sine';
       osc3.frequency.setValueAtTime(freq * 0.5, now);
@@ -81,27 +87,27 @@ export class PianoSynth {
       // 4. Low-pass Filter for acoustic damper simulation
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(Math.min(freq * 6, 8000), now);
-      filter.frequency.exponentialRampToValueAtTime(Math.min(freq * 2, 2500), now + durationSeconds);
+      filter.frequency.setValueAtTime(Math.min(freq * 5.0, 7200), now);
+      filter.frequency.exponentialRampToValueAtTime(Math.min(freq * 1.6, 2000), now + durationSeconds);
 
-      // 5. Volume Envelopes (Fast hammer attack, natural piano decay)
+      // 5. Volume Envelopes (Fast 6ms hammer attack, smooth decay)
       const gain1 = ctx.createGain();
       gain1.gain.setValueAtTime(0.0001, now);
-      gain1.gain.linearRampToValueAtTime(0.45 * velocity, now + 0.008); // 8ms hammer strike
-      gain1.gain.exponentialRampToValueAtTime(0.18 * velocity, now + 0.25);
+      gain1.gain.linearRampToValueAtTime(0.5 * velocity, now + 0.006);
+      gain1.gain.exponentialRampToValueAtTime(0.18 * velocity, now + 0.22);
       gain1.gain.exponentialRampToValueAtTime(0.0001, now + durationSeconds);
 
       const gain2 = ctx.createGain();
       gain2.gain.setValueAtTime(0.0001, now);
-      gain2.gain.linearRampToValueAtTime(0.22 * velocity, now + 0.012);
-      gain2.gain.exponentialRampToValueAtTime(0.0001, now + (durationSeconds * 0.7));
+      gain2.gain.linearRampToValueAtTime(0.25 * velocity, now + 0.008);
+      gain2.gain.exponentialRampToValueAtTime(0.0001, now + (durationSeconds * 0.65));
 
       const gain3 = ctx.createGain();
       gain3.gain.setValueAtTime(0.0001, now);
-      gain3.gain.linearRampToValueAtTime(0.12 * velocity, now + 0.01);
-      gain3.gain.exponentialRampToValueAtTime(0.0001, now + (durationSeconds * 0.5));
+      gain3.gain.linearRampToValueAtTime(0.15 * velocity, now + 0.006);
+      gain3.gain.exponentialRampToValueAtTime(0.0001, now + (durationSeconds * 0.45));
 
-      // Connect graph
+      // Connect nodes
       osc1.connect(gain1);
       osc2.connect(gain2);
       osc3.connect(gain3);
@@ -116,18 +122,23 @@ export class PianoSynth {
       osc2.start(now);
       osc3.start(now);
 
-      osc1.stop(now + durationSeconds + 0.05);
-      osc2.stop(now + durationSeconds + 0.05);
-      osc3.stop(now + durationSeconds + 0.05);
+      const stopTime = now + durationSeconds + 0.05;
+      osc1.stop(stopTime);
+      osc2.stop(stopTime);
+      osc3.stop(stopTime);
+
+      setTimeout(() => {
+        this.activeVoicesCount = Math.max(0, this.activeVoicesCount - 1);
+      }, (durationSeconds + 0.05) * 1000);
     } catch {
-      // Ignore audio context hiccups
+      this.activeVoicesCount = Math.max(0, this.activeVoicesCount - 1);
     }
   }
 
   /**
-   * Sound effect for PERFECT hit (Sparkling chime overlay)
+   * Sound effect for Perfect hit (Sparkling chime)
    */
-  public static playPerfectChime() {
+  public static playHitChime() {
     if (this.isMuted) return;
     this.init();
     const ctx = this.ctx;
@@ -139,22 +150,22 @@ export class PianoSynth {
       const gain = ctx.createGain();
 
       osc.type = 'sine';
-      osc.frequency.setValueAtTime(1046.5, now); // C6
-      osc.frequency.exponentialRampToValueAtTime(2093.0, now + 0.15); // C7
+      osc.frequency.setValueAtTime(1046.5, now);
+      osc.frequency.exponentialRampToValueAtTime(1567.98, now + 0.12);
 
-      gain.gain.setValueAtTime(0.15, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      gain.gain.setValueAtTime(0.1, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
 
       osc.connect(gain);
       gain.connect(this.masterGain);
 
       osc.start(now);
-      osc.stop(now + 0.19);
+      osc.stop(now + 0.15);
     } catch {}
   }
 
   /**
-   * Sound effect for MISS (Low dull thud warning)
+   * Sound effect for Miss (Low thud)
    */
   public static playMissThud() {
     if (this.isMuted) return;
@@ -169,45 +180,33 @@ export class PianoSynth {
 
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(130, now);
-      osc.frequency.exponentialRampToValueAtTime(60, now + 0.2);
+      osc.frequency.exponentialRampToValueAtTime(45, now + 0.22);
 
-      gain.gain.setValueAtTime(0.2, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      gain.gain.setValueAtTime(0.25, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
 
       osc.connect(gain);
       gain.connect(this.masterGain);
 
       osc.start(now);
-      osc.stop(now + 0.23);
+      osc.stop(now + 0.25);
     } catch {}
   }
 
   /**
-   * Gentle rhythmic bass pulse for song rhythm backing
+   * Stops all sound and resets active voices
    */
-  public static playBackingBeat(freq: number = 65, duration: number = 0.2) {
-    if (this.isMuted) return;
-    this.init();
-    const ctx = this.ctx;
-    if (!ctx || !this.masterGain) return;
-
-    try {
-      const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.7, now + duration);
-
-      gain.gain.setValueAtTime(0.12, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-
-      osc.start(now);
-      osc.stop(now + duration + 0.02);
-    } catch {}
+  public static stopAll() {
+    this.activeVoicesCount = 0;
+    if (this.masterGain && this.ctx) {
+      try {
+        this.masterGain.gain.setValueAtTime(0, this.ctx.currentTime);
+        setTimeout(() => {
+          if (this.masterGain && this.ctx) {
+            this.masterGain.gain.setValueAtTime(this.isMuted ? 0 : 0.85, this.ctx.currentTime);
+          }
+        }, 50);
+      } catch {}
+    }
   }
 }

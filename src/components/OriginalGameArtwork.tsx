@@ -172,32 +172,28 @@ export const OriginalGameArtwork: React.FC<ArtworkProps> = ({ gameId, className 
         </div>
       );
 
+    case 'pop-balloon':
     case 'archery-strike':
       return (
-        <div className={`w-full h-full relative overflow-hidden bg-gradient-to-br from-[#0B3B70] via-[#05234A] to-[#041d15] flex items-center justify-center ${className}`}>
-          {/* Archery Target Concentric Circles */}
-          <svg className="w-full h-full absolute inset-0 opacity-75" viewBox="0 0 400 240" fill="none">
-            {/* Outer Rings */}
-            <circle cx="200" cy="120" r="95" stroke="#ffffff" strokeWidth="1" strokeDasharray="4 4" opacity="0.3" />
-            <circle cx="200" cy="120" r="80" fill="#0B3B70" opacity="0.5" stroke="#ffffff" strokeWidth="2" />
-            <circle cx="200" cy="120" r="60" fill="#0284c7" stroke="#ffffff" strokeWidth="2" />
-            <circle cx="200" cy="120" r="40" fill="#e11d48" stroke="#ffffff" strokeWidth="2" />
-            <circle cx="200" cy="120" r="20" fill="#f59e0b" stroke="#ffffff" strokeWidth="2" />
-            <circle cx="200" cy="120" r="8" fill="#70C922" />
-            {/* Wind Vector Guide */}
-            <line x1="60" y1="40" x2="110" y2="40" stroke="#70C922" strokeWidth="3" strokeLinecap="round" />
-            <polygon points="110,36 120,40 110,44" fill="#70C922" />
+        <div className={`w-full h-full relative overflow-hidden bg-gradient-to-br from-[#FAF7FC] via-[#F5EDF6] to-[#EBDDF0] flex items-center justify-center ${className}`}>
+          {/* Subtle background decorative circle */}
+          <svg className="w-full h-full absolute inset-0 opacity-60" viewBox="0 0 400 240" fill="none">
+            <circle cx="200" cy="120" r="70" fill="#ffffff" stroke="#D8B4E2" strokeWidth="2" />
+            <circle cx="90" cy="60" r="24" fill="#22C55E" opacity="0.8" />
+            <circle cx="310" cy="160" r="26" fill="#3B82F6" opacity="0.8" />
+            <circle cx="120" cy="180" r="22" fill="#EC4899" opacity="0.8" />
+            <circle cx="280" cy="70" r="20" fill="#F59E0B" opacity="0.8" />
           </svg>
 
-          {/* Bow & Arrow Precision Focus */}
+          {/* Central Pop Balloon Icon */}
           <div className="relative z-10 flex flex-col items-center">
-            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-tr from-[#70C922] via-amber-400 to-[#0B3B70] p-0.5 shadow-2xl shadow-[#70C922]/40 flex items-center justify-center transform group-hover:scale-110 transition-transform">
-              <div className="w-full h-full bg-[#05234A] rounded-[14px] flex items-center justify-center text-3xl">
-                🎯
+            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-tr from-[#EC4899] via-[#8B5CF6] to-[#3B82F6] p-0.5 shadow-xl shadow-purple-500/20 flex items-center justify-center transform group-hover:scale-110 transition-transform">
+              <div className="w-full h-full bg-white rounded-[14px] flex items-center justify-center text-3xl">
+                🎈
               </div>
             </div>
-            <div className="mt-2 px-3 py-0.5 rounded-full bg-[#05234A]/90 border border-[#70C922]/50 text-[#70C922] text-[10px] font-black uppercase tracking-widest flex items-center gap-1">
-              <span>🏹</span> PRECISION BULLSEYE
+            <div className="mt-2 px-3 py-0.5 rounded-full bg-white/90 border border-purple-300 text-purple-700 text-[10px] font-black uppercase tracking-widest flex items-center gap-1 shadow-sm">
+              <span>🟢</span> POP REFLEX ARCADE
             </div>
           </div>
         </div>

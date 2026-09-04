@@ -3,8 +3,9 @@
  * Full implementation of:
  * - 8x8 Board generation without initial matches
  * - Horizontal, Vertical, 4-Line, 5-ColorBomb, and L/T Area Bomb pattern recognition
- * - Gravity physics & refill system with fallOffset calculations
+ * - Gravity physics & refill system
  * - Special candy triggers (Row/Column laser beam blasts, 3x3 area explosions, color board clear)
+ * - Special combo swaps (Line+Line, Bomb+Line, Bomb+Bomb, Color+Special, Color+Color)
  * - Deadlock detection & board auto-reshuffle
  */
 
@@ -73,7 +74,7 @@ export function createInitialBoard(): CandyPiece[][] {
       board.push(row);
     }
     attempts++;
-  } while (!hasPossibleMoves(board) && attempts < 10);
+  } while (!hasPossibleMoves(board) && attempts < 25);
 
   return board;
 }
@@ -85,6 +86,43 @@ export function isAdjacent(pos1: Position, pos2: Position): boolean {
   const rowDiff = Math.abs(pos1.row - pos2.row);
   const colDiff = Math.abs(pos1.col - pos2.col);
   return (rowDiff === 1 && colDiff === 0) || (rowDiff === 0 && colDiff === 1);
+}
+
+/**
+ * Calculates target adjacent cell from swipe deltas dx & dy
+ * Threshold: 22px
+ */
+export function getSwipeTarget(
+  fromPos: Position,
+  dx: number,
+  dy: number,
+  threshold: number = 22
+): Position | null {
+  const absDx = Math.abs(dx);
+  const absDy = Math.abs(dy);
+
+  if (Math.max(absDx, absDy) < threshold) return null;
+
+  // Ignore diagonal if aspect ratio is too close to 1:1
+  const ratio = Math.min(absDx, absDy) / Math.max(absDx, absDy);
+  if (ratio > 0.85) return null;
+
+  let targetRow = fromPos.row;
+  let targetCol = fromPos.col;
+
+  if (absDx > absDy) {
+    // Horizontal swipe (left / right)
+    targetCol += dx > 0 ? 1 : -1;
+  } else {
+    // Vertical swipe (up / down)
+    targetRow += dy > 0 ? 1 : -1;
+  }
+
+  if (targetRow < 0 || targetRow >= BOARD_ROWS || targetCol < 0 || targetCol >= BOARD_COLS) {
+    return null;
+  }
+
+  return { row: targetRow, col: targetCol };
 }
 
 /**
@@ -186,7 +224,6 @@ export function findMatches(
       if (hType === vType) {
         const intersection = hRun.find((hp) => vRun.some((vp) => vp.row === hp.row && vp.col === hp.col));
         if (intersection) {
-          // L or T shape detected -> Area Bomb!
           processedH.add(hIdx);
           processedV.add(vIdx);
 
@@ -236,19 +273,19 @@ export function findMatches(
         specialTypeToSpawn: 'color-bomb',
       });
     } else if (hRun.length === 4) {
-      // 4-match -> Horizontal Line Clear
+      // 4-match -> 3D Radial Area Bomb
       const spawnPos = chooseSpawnPos(hRun);
       specialPiecesToCreate.push({
-        type: 'line-horizontal',
+        type: 'area-bomb',
         candyType: type,
         pos: spawnPos,
       });
       groups.push({
         type,
         positions: hRun,
-        isLineHorizontal: true,
+        isAreaBomb: true,
         specialSpawnPos: spawnPos,
-        specialTypeToSpawn: 'line-horizontal',
+        specialTypeToSpawn: 'area-bomb',
       });
     } else {
       groups.push({ type, positions: hRun });
@@ -280,19 +317,19 @@ export function findMatches(
         specialTypeToSpawn: 'color-bomb',
       });
     } else if (vRun.length === 4) {
-      // 4-match -> Vertical Line Clear
+      // 4-match -> 3D Radial Area Bomb
       const spawnPos = chooseSpawnPos(vRun);
       specialPiecesToCreate.push({
-        type: 'line-vertical',
+        type: 'area-bomb',
         candyType: type,
         pos: spawnPos,
       });
       groups.push({
         type,
         positions: vRun,
-        isLineVertical: true,
+        isAreaBomb: true,
         specialSpawnPos: spawnPos,
-        specialTypeToSpawn: 'line-vertical',
+        specialTypeToSpawn: 'area-bomb',
       });
     } else {
       groups.push({ type, positions: vRun });
@@ -314,10 +351,10 @@ export function expandSpecialTriggers(
   matchedPositions: Position[]
 ): {
   allClearedPositions: Position[];
-  triggeredEffects: { type: 'line-h' | 'line-v' | 'bomb-3x3'; row?: number; col?: number }[];
+  triggeredEffects: { type: 'line-h' | 'line-v' | 'bomb-3x3' | 'color-rainbow'; row?: number; col?: number }[];
 } {
   const clearedSet = new Set<string>();
-  const triggeredEffects: { type: 'line-h' | 'line-v' | 'bomb-3x3'; row?: number; col?: number }[] = [];
+  const triggeredEffects: { type: 'line-h' | 'line-v' | 'bomb-3x3' | 'color-rainbow'; row?: number; col?: number }[] = [];
   const queue: Position[] = [...matchedPositions];
 
   matchedPositions.forEach((p) => clearedSet.add(`${p.row},${p.col}`));
@@ -333,35 +370,33 @@ export function expandSpecialTriggers(
     if (processedSpecials.has(key)) continue;
     processedSpecials.add(key);
 
-    if (piece.special === 'line-horizontal') {
-      triggeredEffects.push({ type: 'line-h', row: curr.row });
-      for (let c = 0; c < BOARD_COLS; c++) {
-        const pKey = `${curr.row},${c}`;
-        if (!clearedSet.has(pKey)) {
-          clearedSet.add(pKey);
-          queue.push({ row: curr.row, col: c });
-        }
-      }
-    } else if (piece.special === 'line-vertical') {
-      triggeredEffects.push({ type: 'line-v', col: curr.col });
-      for (let r = 0; r < BOARD_ROWS; r++) {
-        const pKey = `${r},${curr.col}`;
-        if (!clearedSet.has(pKey)) {
-          clearedSet.add(pKey);
-          queue.push({ row: r, col: curr.col });
-        }
-      }
-    } else if (piece.special === 'area-bomb') {
+    if (piece.special === 'area-bomb' || piece.special === 'line-horizontal' || piece.special === 'line-vertical') {
       triggeredEffects.push({ type: 'bomb-3x3', row: curr.row, col: curr.col });
-      for (let dr = -1; dr <= 1; dr++) {
-        for (let dc = -1; dc <= 1; dc++) {
-          const nr = curr.row + dr;
-          const nc = curr.col + dc;
-          if (nr >= 0 && nr < BOARD_ROWS && nc >= 0 && nc < BOARD_COLS) {
-            const pKey = `${nr},${nc}`;
+      const explosionRadius = 1.55; // Covers local 3x3 circular radius (center + orth + diag)
+      for (let r = 0; r < BOARD_ROWS; r++) {
+        for (let c = 0; c < BOARD_COLS; c++) {
+          const dist = Math.hypot(r - curr.row, c - curr.col);
+          if (dist <= explosionRadius) {
+            const pKey = `${r},${c}`;
             if (!clearedSet.has(pKey)) {
               clearedSet.add(pKey);
-              queue.push({ row: nr, col: nc });
+              queue.push({ row: r, col: c });
+            }
+          }
+        }
+      }
+    } else if (piece.special === 'color-bomb') {
+      triggeredEffects.push({ type: 'color-rainbow', row: curr.row, col: curr.col });
+      // Clear all of the same candy type across board
+      const targetType = piece.type;
+      for (let r = 0; r < BOARD_ROWS; r++) {
+        for (let c = 0; c < BOARD_COLS; c++) {
+          const targetPiece = board[r]?.[c];
+          if (targetPiece && targetPiece.type === targetType) {
+            const pKey = `${r},${c}`;
+            if (!clearedSet.has(pKey)) {
+              clearedSet.add(pKey);
+              queue.push({ row: r, col: c });
             }
           }
         }
@@ -377,8 +412,175 @@ export function expandSpecialTriggers(
   return { allClearedPositions, triggeredEffects };
 }
 
+export interface SingleSpecialBlastInfo {
+  type: 'bomb-3x3' | 'color-rainbow';
+  origin: Position;
+  affectedPositions: Position[];
+  description: string;
+}
+
 /**
- * Handles Rainbow Color-Bomb Activation
+ * Calculates complete affected-cell list and visual blast type for a single special candy
+ * Purely radius-based: no row/column or line wipes.
+ */
+export function getSingleSpecialBlastInfo(
+  board: (CandyPiece | null)[][],
+  pos: Position
+): SingleSpecialBlastInfo | null {
+  const piece = board[pos.row]?.[pos.col];
+  if (!piece || piece.special === 'none') return null;
+
+  const affectedPositions: Position[] = [];
+
+  if (piece.special === 'area-bomb' || piece.special === 'line-horizontal' || piece.special === 'line-vertical') {
+    const explosionRadius = 1.55; // Covers exact 3x3 circular radius around bomb center
+    for (let r = 0; r < BOARD_ROWS; r++) {
+      for (let c = 0; c < BOARD_COLS; c++) {
+        const dist = Math.hypot(r - pos.row, c - pos.col);
+        if (dist <= explosionRadius) {
+          affectedPositions.push({ row: r, col: c });
+        }
+      }
+    }
+    return {
+      type: 'bomb-3x3',
+      origin: pos,
+      affectedPositions,
+      description: 'RADIAL BOMB BLAST!',
+    };
+  }
+
+  if (piece.special === 'color-bomb') {
+    affectedPositions.push({ row: pos.row, col: pos.col });
+    const targetType = piece.type;
+    for (let r = 0; r < BOARD_ROWS; r++) {
+      for (let c = 0; c < BOARD_COLS; c++) {
+        const other = board[r]?.[c];
+        if (other && other.type === targetType && (r !== pos.row || c !== pos.col)) {
+          affectedPositions.push({ row: r, col: c });
+        }
+      }
+    }
+    return {
+      type: 'color-rainbow',
+      origin: pos,
+      affectedPositions,
+      description: 'COLOR BLAST!',
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Handles Special Combo Swaps (Bomb+Bomb, Color+Special, Color+Color)
+ * Uses localized radial area-of-effect calculations
+ */
+export function handleSpecialComboSwap(
+  piece1: CandyPiece,
+  pos1: Position,
+  piece2: CandyPiece,
+  pos2: Position,
+  board: (CandyPiece | null)[][]
+): {
+  isSpecialCombo: boolean;
+  clearedPositions: Position[];
+  triggeredEffects: { type: 'bomb-3x3' | 'bomb-5x5' | 'color-rainbow'; row?: number; col?: number }[];
+  description: string;
+} {
+  const s1 = piece1.special;
+  const s2 = piece2.special;
+
+  // 1. Color Bomb + Color Bomb: Clears entire board!
+  if (s1 === 'color-bomb' && s2 === 'color-bomb') {
+    const cleared: Position[] = [];
+    for (let r = 0; r < BOARD_ROWS; r++) {
+      for (let c = 0; c < BOARD_COLS; c++) {
+        cleared.push({ row: r, col: c });
+      }
+    }
+    return {
+      isSpecialCombo: true,
+      clearedPositions: cleared,
+      triggeredEffects: [{ type: 'color-rainbow', row: pos2.row, col: pos2.col }],
+      description: 'COSMIC BOARD CLEAR!',
+    };
+  }
+
+  // 2. Color Bomb + Special Bomb
+  if (s1 === 'color-bomb' || s2 === 'color-bomb') {
+    const specialPiece = s1 === 'color-bomb' ? piece2 : piece1;
+    const targetColor = specialPiece.type;
+
+    const clearedSet = new Set<string>();
+    clearedSet.add(`${pos1.row},${pos1.col}`);
+    clearedSet.add(`${pos2.row},${pos2.col}`);
+    const effects: { type: 'bomb-3x3' | 'bomb-5x5' | 'color-rainbow'; row?: number; col?: number }[] = [
+      { type: 'color-rainbow', row: pos2.row, col: pos2.col },
+    ];
+
+    // Convert all target color to localized radial bombs and detonate all of them!
+    for (let r = 0; r < BOARD_ROWS; r++) {
+      for (let c = 0; c < BOARD_COLS; c++) {
+        const p = board[r][c];
+        if (p && p.type === targetColor) {
+          effects.push({ type: 'bomb-3x3', row: r, col: c });
+          for (let nr = 0; nr < BOARD_ROWS; nr++) {
+            for (let nc = 0; nc < BOARD_COLS; nc++) {
+              if (Math.hypot(nr - r, nc - c) <= 1.55) {
+                clearedSet.add(`${nr},${nc}`);
+              }
+            }
+          }
+        }
+      }
+    }
+    return {
+      isSpecialCombo: true,
+      clearedPositions: Array.from(clearedSet).map((k) => {
+        const [r, c] = k.split(',').map(Number);
+        return { row: r, col: c };
+      }),
+      triggeredEffects: effects,
+      description: 'RAINBOW BOMB SHOCKWAVE!',
+    };
+  }
+
+  // 3. Bomb + Bomb (or any two special bombs swapped): Mega 5x5 Local Radial Explosion
+  if ((s1 === 'area-bomb' || s1 === 'line-horizontal' || s1 === 'line-vertical') &&
+      (s2 === 'area-bomb' || s2 === 'line-horizontal' || s2 === 'line-vertical')) {
+    const clearedSet = new Set<string>();
+    const center = pos2;
+    const radius5x5 = 2.35; // Pure Euclidean 5x5 circular destruction radius
+    for (let r = 0; r < BOARD_ROWS; r++) {
+      for (let c = 0; c < BOARD_COLS; c++) {
+        if (Math.hypot(r - center.row, c - center.col) <= radius5x5) {
+          clearedSet.add(`${r},${c}`);
+        }
+      }
+    }
+
+    return {
+      isSpecialCombo: true,
+      clearedPositions: Array.from(clearedSet).map((k) => {
+        const [r, c] = k.split(',').map(Number);
+        return { row: r, col: c };
+      }),
+      triggeredEffects: [{ type: 'bomb-5x5', row: center.row, col: center.col }],
+      description: 'SUPER 5x5 RADIAL BLAST!',
+    };
+  }
+
+  return {
+    isSpecialCombo: false,
+    clearedPositions: [],
+    triggeredEffects: [],
+    description: '',
+  };
+}
+
+/**
+ * Handles Rainbow Color-Bomb Activation with a chosen target color
  */
 export function executeColorBombClear(
   board: (CandyPiece | null)[][],
@@ -440,7 +642,7 @@ export function applyGravity(
 }
 
 /**
- * Refills empty tiles from top with new candies and entry animations
+ * Refills empty tiles from top with new candies
  */
 export function refillBoard(board: (CandyPiece | null)[][]): {
   newBoard: CandyPiece[][];
@@ -452,7 +654,6 @@ export function refillBoard(board: (CandyPiece | null)[][]): {
   let spawnedCount = 0;
 
   for (let c = 0; c < BOARD_COLS; c++) {
-    // Count empty spaces in this column
     let emptyCount = 0;
     for (let r = 0; r < BOARD_ROWS; r++) {
       if (board[r][c] === null) {
@@ -469,7 +670,6 @@ export function refillBoard(board: (CandyPiece | null)[][]): {
           col: c,
         };
       } else {
-        // Spawn fresh piece with fallOffset from above the board
         const newPiece = createCandyPiece(r, c);
         newPiece.isNew = true;
         newPiece.fallOffset = emptyCount - spawnIndex;
@@ -487,17 +687,15 @@ export function refillBoard(board: (CandyPiece | null)[][]): {
  * Deadlock Detection: checks if there are any valid swaps that produce a 3+ match
  */
 export function hasPossibleMoves(board: CandyPiece[][]): boolean {
-  // Check horizontal swaps
+  // 1. Check horizontal swaps
   for (let r = 0; r < BOARD_ROWS; r++) {
     for (let c = 0; c < BOARD_COLS - 1; c++) {
-      // Test swap (r, c) and (r, c + 1)
       const copy = board.map((row) => [...row]);
       const temp = copy[r][c];
       copy[r][c] = copy[r][c + 1];
       copy[r][c + 1] = temp;
 
-      // Color bombs always have moves
-      if (copy[r][c].special === 'color-bomb' || copy[r][c + 1].special === 'color-bomb') {
+      if (copy[r][c].special !== 'none' || copy[r][c + 1].special !== 'none') {
         return true;
       }
 
@@ -506,16 +704,15 @@ export function hasPossibleMoves(board: CandyPiece[][]): boolean {
     }
   }
 
-  // Check vertical swaps
+  // 2. Check vertical swaps
   for (let c = 0; c < BOARD_COLS; c++) {
     for (let r = 0; r < BOARD_ROWS - 1; r++) {
-      // Test swap (r, c) and (r + 1, c)
       const copy = board.map((row) => [...row]);
       const temp = copy[r][c];
       copy[r][c] = copy[r + 1][c];
       copy[r + 1][c] = temp;
 
-      if (copy[r][c].special === 'color-bomb' || copy[r + 1][c].special === 'color-bomb') {
+      if (copy[r][c].special !== 'none' || copy[r + 1][c].special !== 'none') {
         return true;
       }
 

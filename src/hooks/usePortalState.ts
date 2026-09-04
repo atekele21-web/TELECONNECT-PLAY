@@ -163,7 +163,7 @@ export function usePortalState() {
     if (!check.allowed) {
       if (check.requiresAuth) {
         setIsAuthModalOpen(true);
-      } else if (check.requiresEnergy) {
+      } else if (check.requiresCoins) {
         setIsEnergyModalOpen(true);
       } else if (check.requiresSubscription) {
         setIsSubscriptionModalOpen(true);
@@ -172,22 +172,20 @@ export function usePortalState() {
       return;
     }
 
-    const updated = GameBridgeService.consumeEnergyForLaunch(game, profile);
-    setProfile(updated);
+    const { updatedProfile } = GameBridgeService.deductCoinsForLaunch(game, profile);
+    setProfile(updatedProfile);
 
-    // Record consumption into energy transaction ledger
-    if (!profile.subscription?.isActive) {
-      const tx: EnergyTransaction = {
-        transactionId: 'ETX_PLAY_' + Date.now().toString(36).toUpperCase(),
-        type: 'GAME_CONSUMPTION',
-        amount: -game.energyCost,
-        timestamp: new Date().toISOString(),
-        status: 'COMPLETED',
-        details: `Match Entry: ${game.title}`,
-      };
-      StorageService.recordEnergyTransaction(tx);
-      setEnergyTransactions(StorageService.getEnergyTransactions());
-    }
+    // Record consumption into transaction ledger
+    const tx: EnergyTransaction = {
+      transactionId: 'CTX_PLAY_' + Date.now().toString(36).toUpperCase(),
+      type: 'GAME_CONSUMPTION',
+      amount: -(game.entryCostCoins || 10),
+      timestamp: new Date().toISOString(),
+      status: 'COMPLETED',
+      details: `Match Entry: ${game.title}`,
+    };
+    StorageService.recordEnergyTransaction(tx);
+    setEnergyTransactions(StorageService.getEnergyTransactions());
 
     setActiveGameToLaunch(game);
     setActiveTournamentId(tournamentId);
@@ -219,22 +217,6 @@ export function usePortalState() {
       showToast('success', 'New High Score!', `You set a new personal record of ${result.score.toLocaleString()} in ${activeGameToLaunch.title}!`);
     } else {
       showToast('info', 'Match Completed', `Earned +${result.coinsEarned} Coins and +${result.xpEarned} XP!`);
-    }
-
-    // Check for natural AdMob interstitial (respecting 3 min frequency capping & non-VIP)
-    if (!profile.subscription?.isActive && AdMobService.canShowInterstitial()) {
-      setTimeout(() => {
-        AdMobService.recordInterstitialShown();
-        setInterstitialAdState({
-          isOpen: true,
-          adId: 'interstitial_game_over',
-          brand: 'EthioTelecom 5G Network',
-          durationSeconds: 3,
-          onAdClosed: () => {
-            setInterstitialAdState((s) => ({ ...s, isOpen: false }));
-          },
-        });
-      }, 700);
     }
   }, [activeGameToLaunch, activeTournamentId, profile, showToast]);
 

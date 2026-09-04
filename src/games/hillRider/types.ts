@@ -1,66 +1,92 @@
 /**
- * Hill Rider - Types and Interfaces
+ * Hill Climb 3D - Types & Interfaces for Mobile Off-Road Driving
  */
 
-export interface VehicleUpgrades {
-  engine: number; // 1 to 10
-  grip: number; // 1 to 10
-  suspension: number; // 1 to 10
-  fuelTank: number; // 1 to 10
+export interface Collectible3D {
+  id: string;
+  type: 'coin' | 'fuel';
+  x: number;
+  y: number;
+  z: number;
+  collected: boolean;
+  value: number;
+}
+
+export type GameState = 
+  | 'start_screen' 
+  | 'countdown' 
+  | 'playing' 
+  | 'airborne' 
+  | 'grounded' 
+  | 'off_road' 
+  | 'flipped' 
+  | 'paused' 
+  | 'game_over';
+
+export type CrashReason = 'flipped' | 'out_of_fuel' | 'off_road' | 'time_up';
+
+export interface VehiclePhysics3D {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  pitch: number; // Pitch angle in radians
+  roll: number;  // Roll angle in radians
+  yaw: number;   // Yaw angle in radians
+  angularVelPitch: number;
+  angularVelRoll: number;
+  angularVelYaw: number;
+  wheelRotation: number;
+  // 4-Wheel Independent Suspension & Contact States
+  frontLeftGrounded: boolean;
+  frontRightGrounded: boolean;
+  rearLeftGrounded: boolean;
+  rearRightGrounded: boolean;
+  frontLeftComp: number;
+  frontRightComp: number;
+  rearLeftComp: number;
+  rearRightComp: number;
+  rearSuspensionComp: number;
+  frontSuspensionComp: number;
+  isGrounded: boolean;
+  rearGrounded: boolean;
+  frontGrounded: boolean;
+  isAirborne: boolean;
+  isOffRoad: boolean;
+  fuel: number; // 0 to 100%
+  distance: number; // meters traveled along road
+  coinsCollected: number;
+  airTimeMs: number;
+  consecutiveAirTime: number;
+  isFlipped: boolean;
+  flipTimer: number;
+  isCrashed: boolean;
+  crashReason: CrashReason | null;
+  
+  // Deterministic Tournament Scoring Metrics
+  driveTimeSeconds: number;
+  cleanTimeSeconds: number;
+  stableDistanceMeters: number;
+  smoothSpeedSeconds: number;
+  excessiveBrakeEvents: number;
+  successfulLandings: number;
+  cleanHillCrests: number;
+  hardLandingPenalties: number;
+  finalScore: number;
+  scoreBreakdown: {
+    distanceScore: number;
+    speedControlScore: number;
+    stabilityScore: number;
+    landingScore: number;
+    survivalScore: number;
+  };
 }
 
 export interface HillRiderStorage {
   coins: number;
   bestDistance: number;
-  highScore: number;
-  upgrades: VehicleUpgrades;
+  bestScore: number;
   totalRuns: number;
-}
-
-export interface Collectible {
-  id: string;
-  type: 'coin' | 'coin_large' | 'fuel';
-  x: number;
-  y: number;
-  collected: boolean;
-  value: number; // score/fuel amount
-}
-
-export interface StuntEvent {
-  id: string;
-  name: string;
-  points: number;
-  createdAt: number;
-}
-
-export interface Particle {
-  id: string;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  size: number;
-  alpha: number;
-  color: string;
-}
-
-export interface VehicleState {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  angle: number; // radians
-  angularVelocity: number; // rad/s
-  rearWheelY: number;
-  frontWheelY: number;
-  rearWheelGrounded: boolean;
-  frontWheelGrounded: boolean;
-  fuel: number; // 0 to 100
-  maxFuel: number;
-  distance: number; // meters traveled
-  coinsCollected: number;
-  airTimeMs: number;
-  rotationAccumulator: number;
-  isCrashed: boolean;
-  crashReason: 'flipped' | 'out_of_fuel' | null;
 }

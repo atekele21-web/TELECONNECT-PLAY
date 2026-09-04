@@ -17,13 +17,13 @@ export type GameCategory =
   | 'action' 
   | 'trivia';
 
-export type LanguageCode = 'en' | 'am' | 'om';
+export type LanguageCode = 'en' | 'am' | 'om' | 'ti';
 
 export type SubscriptionPlan = 'free' | 'daily' | 'weekly' | 'monthly';
 
 export interface UserProfile {
   id: string;
-  phoneNumber: string; // e.g. +251 91 123 4567
+  phoneNumber: string; // e.g. 0912345678 or +251 91 142 8890
   displayName: string;
   avatarId: string;
   isRegistered: boolean;
@@ -35,6 +35,7 @@ export interface UserProfile {
   energy: number;
   maxEnergy: number;
   lastEnergyRefillTimestamp: number; // unix timestamp in ms
+  hasReceivedInitialCoins?: boolean; // one-time 25 coins upon confirmed subscription
   subscription: {
     plan: SubscriptionPlan;
     isActive: boolean;
@@ -46,7 +47,8 @@ export interface UserProfile {
     lastClaimedDate: string; // YYYY-MM-DD
     hasClaimedToday: boolean;
   };
-  highScores: Record<string, number>; // gameId -> highScore
+  highScores: Record<string, number>; // gameId -> highScore (capped at 400 max per game)
+  dailyScores?: Record<string, Record<string, number>>; // YYYY-MM-DD -> gameId -> bestScore
   achievements: string[];
   matchesPlayed: number;
   trophiesCount: number;
@@ -68,6 +70,7 @@ export interface GameDefinition {
   rating: number;
   playsCount: number;
   energyCost: number;
+  entryCostCoins?: number;
   featured: boolean;
   isNew?: boolean;
   isTrending?: boolean;
